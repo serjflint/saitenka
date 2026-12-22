@@ -1,30 +1,33 @@
 # Architecture
 
-## What this is
+## Reading a subtitle and saving a word
 
-`saitenka` renders Yomitan `structured-content` (styled CJK text with ruby/furigana) as an
-image, composited directly into mpv's own OSD surface via `overlay-add` — one surface, no second
-window, so it survives fullscreen and sidesteps the Windows airspace/MPO bugs a second window would
-hit. Beyond the renderer, the codebase bolts a full reader onto mpv: subtitle draw with per-word
-hitboxes, hover → dictionary lookup → tooltip, word coloring by known/frequency/JLPT state, and
-one-key Anki mining.
+A learner can read in mpv without Anki. The session turns player observations into a current cue,
+maps a pointer to a word, and displays a dictionary panel on mpv's OSD. Mining captures the
+encounter and destination separately from the panel. [Engineering principles](PRINCIPLES.md)
+explain why identity must survive delayed work. The boundaries below show where it can be lost.
 
-Design strategy: "simplest tool first, escalate on limits" (see README's Escalation ladder).
-Pillow remains the dictionary-panel and standard-subtitle rasterizer. The optional native-visible
-subtitle mode uses libass only for offscreen token geometry; it does not replace the panel renderer.
+| Transition | Decision owner | Limit |
+| --- | --- | --- |
+| [Launch or attach](#composition-and-extension-seams) | Each command resolves options before session assembly. | Dictionary connection settings can diverge from the selected file. |
+| [Reconnect or switch profile](#publication-and-retirement) | The gateway admits a replacement connection. `ProfileController.switch_to` commits the active profile after preflight. Feature owners validate delayed results. | Connection order alone cannot validate a cue or a mining target. |
+| [Replace dictionaries](#dictionary-identity) | The importer writes records. Readers and tooltip preparation cache different representations. | A fresh reader can still display pixels from a previous import. |
+| [Scroll a tooltip](#interactive-composition) | Workers warm bands. The owner selects the visible frame. | Cold regions can temporarily show background. |
+| [Mine a word](#mining-commit-boundaries) | Anki accepts each add. The mining controller applies journaled actions, including the scene link. | These outcomes can diverge after failure or close. |
 
 ## Module map
 
-All shipped Python lives under one import namespace, `src/saitenka/`. The directories below are
-internal modules with explicit dependency contracts, not independently published distributions.
+The [wheel package list](pyproject.toml) bundles `saitenka` with five sibling import packages
+for cards, dictionaries, subtitles, tokenization and word state. A change to any of them can
+affect the installed reader. `ankiconnect-client` is a separate dependency. Paths such as
+`app/` below are relative to `src/saitenka/`. Sibling projects are named from the repository root.
 
 - **`sc/`** — the renderer-neutral Yomitan `structured-content` input model. Kept PIL-agnostic
   (enforced by `.importlinter`); `render/sc_adapter.py` maps it into renderer-owned layout blocks.
 - **`render/`** — layout/flow: the text walker, ruby positioning, line wrapping, panel chrome.
   `render.flow` is the core. `render/window.py` is the PIL-free geometry kernel (block offset table +
-  half-open visible-range) and `render/banded.py` the **windowed (banded) tooltip engine**
-  (`WindowedPanel`): render only the blocks in the viewport±overscan, retain heights/hit-geometry past
-  pixel eviction (each retained block zlib-compressed), composite O(viewport) — pixel-identical to a
+  half-open visible-range). In `render/banded.py`, `WindowedPanel` retains heights and hit geometry
+  past pixel eviction. With all required bands ready, the viewport should match a
   `render_panel` crop. It is the **sole tooltip compositor** — every popup (base / nested / kanji /
   search) is a `Panel` (`app/features/tooltip/popups.py`) wrapping one `WindowedPanel`.
 - **`draw/`** — rasterization primitives that paint the laid-out content.
@@ -86,32 +89,31 @@ internal modules with explicit dependency contracts, not independently published
   `saitenka` rather than a generic `utils` package: `model.py`, `bgra.py`, `fonts.py`, `mask_atlas.py`,
   `otel_metrics.py`, `parallel.py`, `resources.py`, `session.py`, and `version.py`. A root module should
   stay a cohesive leaf; a growing subsystem gets a package named for its intent.
-- **`../saitenka-dict/`** — the renderer-neutral dictionary boundary: archive validation/import,
+- **`saitenka-dict/`** — the renderer-neutral dictionary boundary: archive validation/import,
   SQLite lookup, semantic term/kanji models, and all five Yomitan result modes.
   `app/source_adapter.py` presents it through the stable Saitenka tooltip/card facade — the sole
   lookup path; the app keeps no reader of its own. The headless-Yomitan oracle is repository-only
   test tooling and is excluded from published artifacts.
-- **`../ankiconnect-client/`** — the application-neutral AnkiConnect transport/retry/protocol client.
+- **`ankiconnect-client/`** — the application-neutral AnkiConnect transport/retry/protocol client.
   `app/anki.py` retains Saitenka launch policy, telemetry, and compatibility exceptions.
-- **`../saitenka-card/`** — what a mined card *is*: the note type's field maps, the `{marker}`
+- **`saitenka-card/`** — what a mined card *is*: the note type's field maps, the `{marker}`
   template vocabulary, and the note dict itself. Split from `app/anki.py`, which was two things at
   once — how to reach Anki, and what to send it — so the card's shape needed a socket module to
   reach. Nothing in it opens one.
-- **`../saitenka-tokenize/`** — per-language segmentation: surface/lemma/reading/POS plus offsets, the
+- **`saitenka-tokenize/`** — per-language segmentation: surface/lemma/reading/POS plus offsets, the
   strategy registry a profile selects from, and the kana/kanji predicates. Dictionary attestation
   reaches it as a callable, so the package ships without a dictionary.
-- **`../saitenka-wordstate/`** — what the learner knows: the Anki-backed known set, its SQLite cache,
+- **`saitenka-wordstate/`** — what the learner knows: the Anki-backed known set, its SQLite cache,
   the FSRS retrievability snapshot, and the per-token `TokenVerdict`. Palette-free by construction;
   `app/scoring.py` holds the `Palette` and the `Coloring` that pairs the two. Frequency and JLPT
   arrive as protocols, so reading a collection never means depending on a dictionary.
-- **`../libasslite/`** — an independently versioned experimental PyO3 binding for copied libass image
+- **`libasslite/`** — an independently versioned experimental PyO3 binding for copied libass image
   layers. It dynamically loads libass 0.17.x and is loaded only by the opt-in subtitle-geometry
   adapter; the default Saitenka package and Pillow path do not require it.
-- **`../libasslite-bundle/`** — an optional platform wheel containing libass and its native runtime
+- **`libasslite-bundle/`** — an optional platform wheel containing libass and its native runtime
   closure. It is discovered by `libasslite`, not imported by Saitenka, and stays outside the
   Apache-2.0 core distribution with its own notices and corresponding-source archives.
-- **`saitenka-wordstate/`** — the disposable known-word cache in `anki-known.sqlite`; dictionary imports
-  and schema rebuilds no longer own Anki-derived state.
+
 
 ## Composition and extension seams
 
@@ -120,8 +122,8 @@ The process entry point does not construct the reader graph itself. The assembly
 ```
 cli.create_app
   -> app.commands.<domain>
-     -> run: app.launch.run -> app.session.factory.create_session_controller(...)
-     -> attach: app.commands.attach -> app.session.factory.create_session_controller(...)
+     -> run: app.launch.run -> app.session.factory.prepare_session_controller(...)
+     -> attach: app.commands.attach -> app.session.factory.prepare_session_controller(...)
         -> build_session_assembly(...)
         -> build_session_graph(...)
         -> SessionController(graph)
@@ -217,10 +219,29 @@ protocol-shaped class from being mistaken for production swappability.
 | Panel raster | `render_panel` / `WindowedPanel` | Live Pillow paths for one-shot and incremental viewport rendering; no unused native-backend facade. |
 | Subtitle geometry | `GeometryBackend` | Experimental: external authored ASS can use native-visible libass geometry; geometry degradation removes only interaction boxes while mpv retains pixel ownership. |
 
-`render/` and `panel/` are internal package boundaries in the Saitenka distribution, as are
-`saitenka_subtitles`, `saitenka_tokenize`, `saitenka_wordstate`, `saitenka_card` and `saitenka_dict` —
-separate packages with their own contracts and tests, shipped inside the Saitenka wheel.
-`ankiconnect-client` and the experimental native add-ons are independently published.
+Both commands call `load_config(config)`. The profile dependency loader and live dictionary
+scoper call `DictionaryDb.open()` without passing the selected database options. This resolves
+`[dictdb]` again from ambient configuration. The app applies SQLite tuning to its own read
+connections. The package term reader opens separate connections and receives the decoded
+entry limit. Check effective settings at each reader when changing configuration policy.
+
+## Publication and retirement
+
+`MpvGateway` buffers candidate events while a reconnect worker registers observers and reads
+their current values. It publishes replacement, replay observations, a synthetic file load,
+buffered events and readiness in that order. Any unsuccessful replay read aborts the attempt,
+including an unavailable optional property. The gateway retries within its budget or requests
+shutdown. A connected socket alone cannot restore the reader.
+
+A connection epoch protects transport work. Worker completions also need feature-specific
+validation. Annotation separates reusable work from the current cue waiter. Profile dependency
+acceptance compares the full identity, so returning from A through B to A cannot authorize an
+old dictionary bundle by name alone. Selecting a profile, installing dependencies and changing
+the player track are separate steps. A dictionary rejection test cannot establish which deck
+will receive a later note.
+
+`SessionLifecycle` records close actions. A bounded join can return while a worker is still
+running. Retirement can suppress publication without undoing an external effect.
 
 ## Interactive startup and cue annotation
 
@@ -374,8 +395,8 @@ scan. Expensive, reusable work is shifted to explicit import, synchronization, o
 steps:
 
 1. `saitenka import` validates Yomitan archives and writes their term, kanji, frequency, pitch, tag,
-   and media records into the consolidated `dictionaries.sqlite`. Playback opens that database
-   read-only; it never parses dictionary ZIP banks.
+   and media records into the consolidated `dictionaries.sqlite`. Opening the database ensures the schema.
+   Playback queries use read-only connections.
 2. Known forms synchronized from Anki live in the independent `anki-known.sqlite` cache. Dictionary
    re-imports therefore cannot discard Anki-derived state, and normal coloring reads local data rather
    than issuing an AnkiConnect request per token.
@@ -385,11 +406,23 @@ steps:
    cache stores complete, premultiplied-BGRA first viewports for costly entries. The mask atlas stores
    deterministic FreeType glyph masks, avoiding repeated rasterization across words and sessions.
 
-These are caches, not sources of truth. A miss, incompatible signature, or absent prewarm artifact
-falls back to dictionary lookup, subtitle acquisition, or live rasterization. Render-cache keys include
-format, geometry, and dictionary identity, so a changed configuration misses rather than serving
-pixels with stale layout. SQLite failures degrade cleanly; malformed compressed blobs are not yet
-handled as misses on every read path.
+## Dictionary identity
+
+The imported database supplies lookup facts. Decoded records and rendered first viewports
+are disposable. Replacing a dictionary under the same title exposes two independent gaps.
+
+- `SqliteDictionaryStore` caches decoded terms by dictionary and record IDs. A replacement can
+  reuse both. A retained reader can then return the old word for a new lookup, including in
+  the card data.
+- `PersistentHeadCache` uses panel keys and a configuration signature. The dictionary stamp
+  uses titles and the main database file's size and modification time. A committed update
+  in SQLite's write-ahead log can leave that stamp unchanged. For the same term and geometry,
+  even a fresh reader can pair new card data with old tooltip pixels.
+  With the same dictionary object, width and cap, the cache reuses its signature without
+  checking the file again, even after a checkpoint changes the stamp.
+
+`CompressedView.inflate` decompresses and reshapes the bytes. Both operations can raise.
+Even a successful decode cannot establish which import produced the pixels.
 
 ## Current production data flow (hover → lookup → render → mine)
 
@@ -413,16 +446,8 @@ handled as misses on every read path.
 6. Scanning inside a tooltip maps screen coordinates back into retained panel geometry. It can open one
    depth-1 popup, which reuses the same lookup, panel, cache, scroll, and blit path as the base tooltip.
 7. Optionally, `MiningController` admits one operation against the selected profile-qualified target
-   and a fresh encounter snapshot. `miner.py` runs the synchronous note/media transaction;
-   `anki.py` owns note construction and Anki policy. Confirmed membership and local card linkage return
-   through the mining owner; preview, backlog, and session statistics remain named projections.
-
-Background workers never read the mpv socket or mutate displayed state directly. Cache warmers operate
-through the shared `SessionController` and mutate thread-safe dictionary, token, panel, and raster caches. Jobs
-that would change the visible interaction publish a result to a queue; the tick applies it only when
-the appropriate generation and target-identity guards still match. This keeps IPC and UI publication
-single-owner and prevents a result for an abandoned word, seek, episode, or profile from flashing on
-screen.
+   and a fresh encounter snapshot. `saitenka_card` builds the note. `miner.py` coordinates media and
+   adds through `app/anki.py`. See [mining commit boundaries](#mining-commit-boundaries).
 
 ## Tooltip render pipeline (end-to-end)
 
@@ -505,7 +530,7 @@ Entry  (one hovered term's whole tooltip content)
      └─ EntryGroup { headword · reading · defs: Definition[] }
 
   Definition.content is adapted from:
-  dictionaries.sqlite  (one consolidated DB, opened read-only at play time)
+  dictionaries.sqlite  (read-only lookup connections after schema initialization)
   └─ SqliteDictionaryStore  scoped by configured dictionary titles
        └─ TermRecord { term · reading · semantic definitions · tags }  (LRU 256/dict)
 ```
@@ -519,18 +544,17 @@ the owner thread; workers never read live session state. The worker count is aut
 `prefetch_workers`. A generation change invalidates stale jobs when the line, profile, seek position,
 or episode changes. Interactive requests are checked before speculative work:
 
-- **Warm** (`PrefetchItem(full=False)`) — decode + cache each dictionary's glossary JSON as semantic
-  `TermRecord`s in `SqliteDictionaryStore`. The JSON decode is the single biggest per-word cost in a `--stress`
-  profile, so paying it during idle playback makes the eventual hover a cache hit. Runs for **every**
-  new line, and — with `prefetch_lookahead > 0` (default `0`) — for the next N cues too (needs an
-  external sub index).
+- **Warm** — while playing without engagement, candidates can warm decoded records. Engaged
+  current-line candidates request heads. A consumed record saves decoding but can still require
+  SQL queries. Lookahead depends on an external index.
+
 - **Head render** (`HeadPrefetchItem`) — for a *selective* subset of the next `head_prefetch_lookahead`
   cues' words (default `1`), speculatively render the same viewport-capped head a hover would, straight
-  into the rendered panel LRU. Selectivity is the cap: only n+1 / forgotten / rare-frequency words
-  qualify (`_head_priority`), known/mined words never. Bounded by `head_prefetch_queue_max = 24`
-  queued candidates; up to the fixed worker count can additionally be active. This bounds speculative
-  backlog separately from the panel LRU's retained-size bound.
-- **Render-ahead** (`RenderAheadReq`) — the on-screen tooltip's scroll warm; see Stage 6.
+  into the rendered panel LRU. `_head_priority` favors N+1 and forgotten words, then considers
+  frequency bands. A ranked known word can still qualify. Mined words are filtered separately.
+  `head_prefetch_queue_max = 24` bounds queued candidates. Active workers and retained panels
+  have separate bounds.
+- **Render-ahead** (`RenderAheadRequest`) warms the next scroll region. See [interactive composition](#interactive-composition).
 - **Engaged work** — a cold hover, nested open, or link navigation occupies a newest-wins slot rather
   than accumulating a queue. The worker warms the current intent first; the tick revalidates it before
   showing anything.
@@ -565,7 +589,7 @@ width, but production panel inputs carry a fixed 640px reference geometry. At up
 composited result scales with display height; layout and persistent render-cache identity remain
 resolution-independent.
 
-### Stage 4 — measure (layout-only, no raster) · `render/banded.py` → `panel/body.py`
+### Stage 4 — measure · `render/banded.py` → `panel/body.py`
 
 To show at scroll `S`, `WindowedPanel` grows its exact-offset prefix to cover `S + view_h + overscan`
 by **measuring** each row top-down:
@@ -591,49 +615,46 @@ band** (a band is a shorter block at a within-row offset) — the whole property
 raster task. Whether that work meets a frame budget is benchmark evidence, not guaranteed by the type;
 the dated measurements and environment live in `BENCHMARKS.md`.
 
-### Stage 6 — cache, compress, composite, evict · `render/banded.py`
+### Interactive composition
 
-- **Cache**: each rendered band becomes a `CachedBlock` keyed `(row, band)` in an LRU. Bands remain raw
-  while the estimated panel is below `raw_band_ceiling_mb`; larger panels use
-  `zlib.compress(…, 1)`. This avoids inflate cost for normal panels while bounding the retained bytes
-  of pathological ones.
-- **Composite**: `viewport(scroll, view_h, overscan)` builds an ephemeral per-band `OffsetTable` and
-  hands it to `composite_window`, which clips each visible band to the viewport by an integer crop and
-  `alpha_composite`s it — O(viewport), byte-identical to a one-shot `render_panel` crop.
-- **Evict**: `_evict` works **per band**, so one very tall row does not force retention of all its
-  pixels. Without `max_cached_blocks`, it drops every band outside
-  `[scroll−overscan, scroll+view_h+overscan]`; with the normal configured cap, it retains recent
-  off-window bands until the LRU exceeds that cap. A currently-visible band is never evicted.
-- **Render-ahead**: on a wheel notch (`_scroll_tip`, step `round(_tip_ref_h·0.12)` in reference space),
-  `Panel.render_ahead(overscan=view_h)` warms the next screen's bands off the main thread — threads
-  calling `render_window` on a free-threaded build, a process pool (`render_body_band`, injected to keep
-  the `render → panel.body` import contract) on a GIL build. The request is a newest-wins single slot.
-  The parallel path submits its selected bands together; cancellation drops queued futures when
-  possible and ignores results after the view changes.
+**Stage 6 — prepare bands.** `WindowedPanel` retains measured geometry separately from pixels.
+Workers warm bands around the requested viewport. The 1× cache keeps raw or compressed bands
+according to the panel size estimate. Eviction can discard pixels while leaving hit geometry
+available. Native-scale bands have a separate cache.
 
-### Stage 7 — blit to mpv · `mpvio/osd.py`, `app/features/tooltip/popups.py`
+**Stage 7 — display.** The soft and native blits in `tooltip_panel.py` request
+`Panel.viewport(..., warm_only=True)`. This calls `WindowedPanel.viewport_bgra`. A missing band
+leaves background in the assembled frame. Scroll requests render-ahead and the owner checks
+readiness in `apply_pending_crisp` before repainting. At high DPI a soft frame can precede
+the native frame. The owner decorates and uploads through mpv's `overlay-add`.
 
-`Panel.viewport` converts the composited RGBA to a premultiplied BGRA array (`to_bgra_array`) and
-pushes it into mpv's own OSD surface via `overlay-add` — one surface, no second window (the load-bearing
-decision below). Scrolling re-runs Stage 6 for the new offset; a warm frame reuses cached BGRA bands
-(inflating only packed ones), composites, decorates, and uploads without `getmask2`.
+A raster-capable viewport call can hide a missing warm-up in a test. Exercise the interactive
+scroll and the subsequent repaint separately. [Rendering](docs/contributing/rendering.md)
+covers the layout and paint model.
 
-### Stage 8 — mine (optional) · `app/features/mining/`, `app/anki.py`, `saitenka-card`
+### Mining commit boundaries
 
-One key mines the hovered subtitle token. Clicking a definition group's `mine:<card_index>` link
-selects that exact card, while the add button on a nested scan popup mines its inner token. Each path
-builds an Anki note over AnkiConnect with sentence, screenshot, audio, and provenance.
-The selected target, seed/probe state, mined-expression index, local store, and scratch lifetime have
-one writer: `MiningController`. `MiningEncounterSource` captures observed mpv/cue facts once and
-`MiningProjection` applies UI outcomes on the owner thread; the live controller retains no shadow
-deck or mined-set fields. `poe mining-ownership` rejects
-those old fields and direct construction or mutation outside the declared owner/composition sites.
+**Stage 8 — optional mining.** The mining key prefers the hovered token and uses the first
+stacked card when a hovered phrase resolves. Without a hover, `miner.mine_target` tries the
+first N+1 word, then the first content word, then the first token. An empty cue has no target.
+A definition group's `mine:<card_index>` link selects that card explicitly. A nested popup
+has its own target.
 
-Preflight, screenshot waiting and commit run on the mining worker. UI outcomes return through the
-owner-thread journal. During playback, source/target retirement cancels pending progression; retired
-operations still publish completed Anki adds through their terminal journal. Scratch leases outlive
-cancelled workers and unsettled screenshot commands; a disconnected player leaves uncertain files
-quarantined.
+`MiningController` owns the target, seed/probe state, mined index and scratch lifetime.
+`MiningEncounterSource` captures the observed player and cue facts. `poe mining-ownership`
+checks specific constructor and write sites.
+
+Preflight, screenshot waiting and commit run on the mining worker. Retirement cancels pending
+progression. Once an add begins, cancellation cannot retract it. A lost reply can leave success
+unknown. Bulk adds commit per note, so a later failure can leave earlier notes in Anki.
+
+After Anki acknowledges an add, the worker journals the result. With a note ID and video,
+`MiningController` attempts to save the scene link when it applies the journal. Cancellation
+drains queued actions and detaches the journal. An add completed after that drain or a failed
+store write can leave a note without a link. Scratch leases outlive cancelled workers and
+unsettled screenshot commands. A disconnected player leaves uncertain files quarantined.
+
+### Track preparation
 
 Selected tracks use a bounded serial preparation lane with one newest pending request. Extraction,
 font resolution, source parsing and indexing happen there; the owner adopts the prepared values only
@@ -654,14 +675,14 @@ current bounds and failure modes:
 | mpv IPC | One reader and one bounded writer; properties are observed and buffered; request IDs correlate concurrent replies to their own futures. | The tick drains local events, outbound admission is bounded, and replies cannot be misrouted between commands. |
 | Subtitle work | One cue is rendered; tokenization is LRU-cached by normalized text. A background warm may cover the finite cue index. | Repeated, replayed, and prefetched lines avoid parsing and scoring. The token cache cannot grow with session length. |
 | Lookup | SQL values are bound; wildcard searches have a result limit; decoded records use a per-dictionary LRU. | Result construction and decoded glossary retention are capped independently of dictionary size. |
-| Panel identity | An LRU bounds retained `Panel`s. Keys include every value that changes content or header state. | Re-hover is a cache hit without reusing a semantically stale image. |
+| Panel identity | An LRU bounds retained `Panel`s. Keys include token, phrase and header state. | Reuse relies on stable dictionary content. |
 | Layout | Rows are deferred; only the prefix covering `scroll + viewport + overscan` is measured. Each measured body row lays out that whole definition and memoises it. | Definitions below the required prefix stay untouched. A pathological first definition is not viewport-bounded; prefetch only moves its full-row layout off the interaction tick when it finishes in time. |
 | Raster | Body rows are split into `_BAND_PX = 256`px tasks. Only bands intersecting the viewport and one-screen overscan are required. | Raster work and compositing scale with the visible window, not total glossary height. |
 | Band retention | Per-panel LRU capacity or, without one, eviction outside viewport±overscan; visible bands are protected. Raw retention changes to compressed storage above the configured byte estimate. Native-scale bands have a separate fixed LRU. | A pathological row cannot retain all of its pixels merely because it is one row. Geometry survives pixel eviction. |
 | Speculation | Fixed worker count; bounded warm/head priority queue; newest-wins input slots for hover, navigation, open, and scroll; generation cancellation. | The current intent displaces an older pending intent and stale output is rejected. Worker-result handoff queues are not capacity-bounded. |
 | Hi-DPI | A cold native-scale viewport first shows the bounded 1× composition; native bands warm in the background and replace it only when ready. | Crispness cannot force native raster work onto the interaction tick. |
-| Cross-session render cache | Disk rows are cost-gated and keyed by format, geometry, and dictionaries; the RAM front tier has a byte LRU. | A valid hit is inflate/copy/upload rather than layout+raster. Key or geometry drift is a safe miss; malformed compressed data is a known robustness gap. |
-| Providers, tracks and mining | Acquisition, track preparation, analysis and mining I/O run on workers and publish qualified results. | Player replies, extraction and Anki calls do not occupy the input thread. Native rendering and Anki add calls already in progress are not preemptible. |
+| Cross-session render cache | Disk rows are cost-gated and keyed by format, geometry, and dictionaries; the RAM front tier has a byte LRU. | A valid hit is inflate/copy/upload rather than layout+raster. See [dictionary identity](#dictionary-identity) for stamp collisions. |
+| Providers, tracks and mining | Acquisition, track preparation, analysis and mining I/O run on workers and publish qualified results. | A worker isolates these operations from the tick. Some playback reads remain synchronous. Native rendering and Anki add calls already in progress are not preemptible. |
 
 ### Mechanically checked defaults
 
@@ -685,7 +706,7 @@ the code; the configuration reference owns the user-facing tuning guidance.
 The remaining non-hard bounds are intentional and visible. Live render-cache writes are trimmed to
 `render_cache_max_mb` only when `saitenka prewarm` runs; between trims the finite population can grow.
 The mask atlas and provider subtitle cache are rebuildable but have no global byte ceiling. The
-decode-warm FIFO, worker-result queues, and subtitle-result handoff are generation- or identity-guarded
+worker-result queues and subtitle-result handoff are generation- or identity-guarded
 where applicable but not capacity-bounded. The compressed-head RAM tier is byte-bounded independently
 of the disk ceiling. These are disk or speculative-work risks, not reasons for the UI thread to
 synchronously render a whole dictionary entry.
@@ -701,24 +722,21 @@ baseline instead.
 
 - **Single-surface compositing** (`overlay-add`, not a second window) is the whole point — it's
   what makes this airspace-safe on Windows fullscreen.
-- **Dictionaries are imported once** into a consolidated SQLite DB (the Yomitan model); play-time
-  only opens it — nothing rebuilds during playback, RAM stays low.
+
+
 - **Dictionary semantics and rendering are separate contracts.** `saitenka_dict.LookupSource` is the
   swappable information seam; Saitenka's `Entry`/panel model is the presentation boundary. A future
   native rasterizer must first introduce a measured production seam; see the contributing note.
   The headless oracle compares stable semantic projections, not Yomitan's internal JSON object shape.
-- **Composition is explicit at the application boundary.** `cli.py` registers commands and process
-  policy; domain commands call launch use cases; `session_factory.py` constructs `SessionController`.
-  Runtime command primitives never receive a god context. `session.builder` owns assembly;
-  `SessionController` owns lifecycle and ordered turn settlement; `CueCoordinator` and
-  `InteractionCoordinator` own their conjunctions; bounded controllers own feature state and policy.
+
+
 - **SQLite statements bind every value.** Fixed query templates plus `json_each(?)` handle variable
   sets; no ORM/query-builder dependency is needed for the small, explicit schema.
 - **GPL-3.0 `saitenka_deinflect` is chokepointed**: only `app/dictionary.py` and `app/doctor.py`
   may import it (enforced by import-linter + ruff `TID251` + the license gate) — keeps the core
   Apache-2.0-clean.
-- **Free-threaded runtime** (Python ≥3.13, adopts 3.14t where available) — `assert`s across the
-  codebase double as GIL-off guardrails.
+- **Executor choice follows the running interpreter.** Extension imports can enable the GIL.
+  Check the actual runtime when comparing thread and process behavior.
 
 ## Test doubles (for the mpv boundary)
 
