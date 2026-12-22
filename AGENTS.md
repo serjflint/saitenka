@@ -102,7 +102,7 @@ scripts declare deps via PEP 723 inline metadata.
 ## Quality gates — when to run what
 
 1. **Editing** → use the cheapest sufficient focused check or `poe affected`.
-2. **Final pre-PR gate** → run `uv run poe all` on the finished change before pushing.
+2. **Before every push** → run `uv run poe all` on the finished change.
 3. **Adding / rewriting a test** → the **`write-test`** skill; `poe test-live` proves the oracle bites.
 4. **Touching the algorithmic pure core, or killing a survivor** → the **`test-adequacy`** skill
    (`poe mutate` / `fuzz` / `crosshair`, opt-in, minutes).

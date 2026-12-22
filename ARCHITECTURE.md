@@ -4,8 +4,8 @@
 
 A learner can read in mpv without Anki. The session turns player observations into a current cue,
 maps a pointer to a word, and displays a dictionary panel on mpv's OSD. Mining captures the
-encounter and destination separately from the panel. [Engineering principles](PRINCIPLES.md)
-explain why identity must survive delayed work. The boundaries below show where it can be lost.
+encounter and destination separately from the panel. The boundaries below show where delayed
+work can lose track of the original cue, word or deck.
 
 | Transition | Decision owner | Limit |
 | --- | --- | --- |
