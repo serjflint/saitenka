@@ -11,15 +11,18 @@ permissions:
 
 jobs:
   verify-tag:
+    needs: [linux, native, sdist]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Verify package versions
-        if: startsWith(github.ref, 'refs/tags/libasslite-v')
-        env:
-          RELEASE_VERSION: ${{ github.ref_name }}
-        run: |
-          python3 -c 'import os,tomllib,pathlib; expected=os.environ["RELEASE_VERSION"].removeprefix("libasslite-v"); files=("libasslite/Cargo.toml","libasslite/pyproject.toml"); versions=[tomllib.loads(pathlib.Path(f).read_text())["package" if f.endswith("Cargo.toml") else "project"]["version"] for f in files]; assert versions == [expected, expected], (expected, versions)'
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: wheels-*
+          path: dist-pypi
+          merge-multiple: true
+      - name: Verify release artifacts
+        run: uv run tools/verify_release.py libasslite
       - name: Verify locked dependency notices
         working-directory: libasslite
         run: |

@@ -44,6 +44,8 @@ jobs:
       - name: Build sdist + wheel
         run: uv build deinflect --out-dir dist-pypi
 
+      - name: Verify release artifacts
+        run: uv run tools/verify_release.py deinflect
       - name: Upload build artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -74,7 +76,7 @@ jobs:
   pypi:
     name: Publish to PyPI
     needs: build
-    if: startsWith(github.ref, 'refs/tags/deinflect-v') # tag only
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/deinflect-v')
     runs-on: ubuntu-latest
     environment:
       name: pypi
