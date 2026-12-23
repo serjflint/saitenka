@@ -58,6 +58,7 @@ class RetireReason(StrEnum):
 
 # Raw mpv property names, grouped by the domain that owns their interpretation.
 CUE_PROPERTIES = frozenset({"sub-text", "sub-start", "sub-end"})
+SOURCE_PROPERTIES = ("track-list", "aid", "sub-start", "sub-end", "time-pos")
 AUTHORED_PROPERTIES = frozenset({"sub-text/ass-full", "secondary-sub-text"})
 TRACK_PROPERTIES = frozenset({"sid"})
 TIMING_PROPERTIES = frozenset({"sub-delay", "time-pos"})
@@ -188,6 +189,7 @@ class CueFacts:
     end: object = None
     installed: InstalledCue | None = None
     authored_stale: bool = True
+    awaiting_text: bool = False
 
 
 class PlaybackCueView(Protocol):
@@ -371,6 +373,7 @@ class PlaybackState:
     paused: bool = False
     cue_text_unconfirmed: bool = False
     sid_observations: int = 0
+    pending_source: frozenset[str] = frozenset()
     properties: Mapping[str, object] = _EMPTY_PROPERTIES
 
     def value(self, name: str) -> object:
@@ -422,20 +425,22 @@ class PlaybackProjection:
             return Projected(state)
         if not name:
             return Projected(state)
+        if name in state.pending_source:
+            # Even an unavailable observation supersedes a pending snapshot reply.
+            state = replace(state, pending_source=state.pending_source - {name})
         changed = not state.observes(name) or state.value(name) != data
         if name == "sid":
             state = replace(state, sid_observations=state.sid_observations + 1)
         confirming = name == "sub-text" and state.cue_text_unconfirmed
         if confirming:
             state = replace(state, cue_text_unconfirmed=False)
-        state = state._with_property(name, data)
-        if not changed:
+        if not changed and not (name == "sub-text" and state.cue.awaiting_text):
             # An observed echo confirms an optimistically installed navigation target.
             if confirming:
                 return Projected(state, (CueObservationChanged(state.identity()),))
             return Projected(state)
         state, deltas = self._interpret(state, name, data)
-        return Projected(state, self._publish(deltas))
+        return Projected(state._with_property(name, data), self._publish(deltas))
 
     def seed(self, state: PlaybackState, name: str, data: object) -> PlaybackState:
         """Record an initial observer snapshot. A seed establishes facts, it observes no change."""
@@ -461,11 +466,24 @@ class PlaybackProjection:
             deltas.append(GeometryInputChanged(name))
         return state, tuple(deltas)
 
+    def _begin_source(self, state: PlaybackState) -> PlaybackState:
+        if not state.observes("path"):
+            return state
+        state = self._await_cue_text(state)
+        # Keep the slots observed so admission cannot query a different instant.
+        return replace(
+            state,
+            cue=replace(state.cue, start=None, end=None),
+            timing=replace(state.timing, position=None),
+            pending_source=frozenset(SOURCE_PROPERTIES),
+            properties=MappingProxyType({**state.properties, **dict.fromkeys(SOURCE_PROPERTIES)}),
+        )
+
     def _apply_domain(
         self, state: PlaybackState, name: str, data: object
     ) -> tuple[PlaybackState, tuple[PlaybackDelta, ...]]:
         if name == "path":
-            return state, (MediaPathChanged(data),)
+            return self._begin_source(state), (MediaPathChanged(data),)
         if name == "track-list":
             return state, (SubtitleTracksChanged(),)
         if name in TRACK_PROPERTIES:
@@ -476,8 +494,7 @@ class PlaybackProjection:
             # One delta per changed cue fact, carrying the identity that fact implies. The reducer
             # sees one observation at a time and has no batch, so coalescing a split burst
             # (sub-start, sub-text, sub-end) is the drain's job, by ObservedCue equality.
-            state = self._apply_cue(state, name, data)
-            return state, (CueObservationChanged(state.identity()),)
+            return self._apply_cue(state, name, data)
         if name in RENDER_SPACE_PROPERTIES:
             render_space = RenderSpaceFacts(state.render_space.render_space.advance())
             state = replace(state, render_space=render_space)
@@ -501,19 +518,28 @@ class PlaybackProjection:
             return state, (SecondaryTextChanged(data),)
         return state, ()
 
-    def _apply_cue(self, state: PlaybackState, name: str, data: object) -> PlaybackState:
+    def _apply_cue(
+        self, state: PlaybackState, name: str, data: object
+    ) -> tuple[PlaybackState, tuple[PlaybackDelta, ...]]:
         if name == "sub-text":
-            cue = replace(state.cue, text=str(data or ""), cue=state.cue.cue.advance())
+            cue = replace(
+                state.cue, text=str(data or ""), cue=state.cue.cue.advance(), awaiting_text=False
+            )
         elif name == "sub-start":
             cue = replace(state.cue, start=data)
         else:
             cue = replace(state.cue, end=data)
-        return replace(state, cue=cue)
+        state = replace(state, cue=cue)
+        return state, () if cue.awaiting_text else (CueObservationChanged(state.identity()),)
 
     def _retire_conflict(
         self, state: PlaybackState, name: str, data: object
     ) -> tuple[PlaybackState, tuple[PlaybackDelta, ...]]:
         reason = _RETIRE_ON_CHANGE.get(name)
+        if reason is RetireReason.TRACK and state.observes(name):
+            return self.retire(state, reason)
+        if reason is RetireReason.TRACK:
+            return state, ()
         if reason is None or state.cue.installed is None:
             return state, ()
         timed = _TIMED_RETIREMENT.get(name)
@@ -526,14 +552,21 @@ class PlaybackProjection:
 
     # --- identity lifecycle, owned by the projection ------------------------------------------
 
+    def _await_cue_text(self, state: PlaybackState) -> PlaybackState:
+        return replace(
+            state, cue=replace(state.cue, text="", awaiting_text=True), cue_text_unconfirmed=False
+        )
+
     def install(self, state: PlaybackState, *, start: object, end: object) -> PlaybackState:
         """Record the timing the owning reducer bound to the cue identity it just installed."""
         return replace(state, cue=replace(state.cue, installed=InstalledCue(start, end)))
 
     def retire(
-        self, state: PlaybackState, reason: RetireReason
+        self, state: PlaybackState, reason: RetireReason, *, preserve_cue_text: bool = False
     ) -> tuple[PlaybackState, tuple[PlaybackDelta, ...]]:
         """Retire the installed identity. Idempotent: a second conflict emits nothing."""
+        if not preserve_cue_text and reason in {RetireReason.SOURCE, RetireReason.TRACK}:
+            state = self._await_cue_text(state)
         if state.cue.installed is None:
             return state, ()
         state = replace(state, cue=replace(state.cue, installed=None))
@@ -558,10 +591,14 @@ class PlaybackProjection:
         cue = replace(state.cue, text=text, cue=state.cue.cue.advance())
         return replace(state, cue=cue, cue_text_unconfirmed=True)._with_property("sub-text", text)
 
-    def source_replaced(self, state: PlaybackState, path: object = None) -> Projected:
+    def source_replaced(
+        self, state: PlaybackState, path: object = None, *, preserve_cue_text: bool = False
+    ) -> Projected:
         """A new media source is live: bump the source revision and retire the old identity."""
         media = MediaFacts(state.media.source.advance(), path)
-        state, retired = self.retire(replace(state, media=media), RetireReason.SOURCE)
+        state, retired = self.retire(
+            replace(state, media=media), RetireReason.SOURCE, preserve_cue_text=preserve_cue_text
+        )
         state = replace(state, cue=replace(state.cue, authored_stale=True))
         return Projected(state, self._publish((SourceChanged(media.source), *retired)))
 

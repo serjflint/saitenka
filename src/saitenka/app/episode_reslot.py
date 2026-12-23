@@ -63,7 +63,7 @@ class EpisodeWatch:
         self,
         *,
         prop: Callable[[str], object],
-        replace_source: Callable[..., None],
+        replace_source: Callable[[Path, object, Callable[[Path], None]], None],
         mark_authored_probe_dirty: Callable[[], None],
     ) -> None:
         self._prop = prop
@@ -74,7 +74,9 @@ class EpisodeWatch:
         self._slotted_path: Path | None = None
 
     def current_media_path(self) -> Path | None:
-        raw = self._prop("path")
+        return self._resolve_media_path(self._prop("path"))
+
+    def _resolve_media_path(self, raw: object) -> Path | None:
         if not raw:
             return None
         path = Path(str(raw)).expanduser()
@@ -95,16 +97,22 @@ class EpisodeWatch:
         if reached and self.advance_hook is not None:
             self.advance_hook()
 
-    def file_loaded(self) -> None:
+    def file_loaded(self) -> object:
         self._mark_authored_probe_dirty()
+        raw_path = self._prop("path")
         if self.reslot_hook is None:
-            return
-        path = self.current_media_path()
+            return raw_path
+        path = self._resolve_media_path(raw_path)
         if path is None or path == self._slotted_path:
-            return
-        self._replace_source(path, reason="file-loaded")
-        self._slotted_path = path
-        self.reslot_hook(path)
+            return raw_path
+        hook = self.reslot_hook
+
+        def reslot(path: Path) -> None:
+            self._slotted_path = path
+            hook(path)
+
+        self._replace_source(path, raw_path, reslot)
+        return raw_path
 
     def ports(self) -> WatchPorts:
         return WatchPorts(

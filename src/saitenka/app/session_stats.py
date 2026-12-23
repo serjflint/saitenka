@@ -234,6 +234,33 @@ class AsyncSessionWriter:
         self._thread.join(timeout=timeout)
 
 
+@dataclass(frozen=True, slots=True)
+class SessionCue:
+    language: str
+    text: str
+    span: tuple[object, object]
+    indexed: bool = False
+    start_ms: int | None = None
+
+    def is_distinct_from(self, previous: SessionCue) -> bool:
+        if self.language != previous.language or self.text != previous.text:
+            return True
+        if not (self.indexed and previous.indexed):
+            return self.span != previous.span
+        if self.start_ms is not None and previous.start_ms is not None:
+            return self.start_ms != previous.start_ms
+        if self.start_ms is None and previous.start_ms is None:
+            return self.span != previous.span
+        # While an adjacent frame changes, text and timing can arrive in either order.
+        return _separated(self.span[0], previous.span[1]) or _separated(
+            previous.span[0], self.span[1]
+        )
+
+
+def _separated(start: object, end: object) -> bool:
+    return isinstance(start, int | float) and isinstance(end, int | float) and start > end
+
+
 class SessionRecorder:
     def __init__(
         self,
@@ -252,7 +279,7 @@ class SessionRecorder:
         self._last_language: str = (
             MAIN_LANG  # raw language string from tick(); not the Language role
         )
-        self._last_cue: tuple[object, ...] | None = None
+        self._last_cue: SessionCue | None = None
         self.writer = writer or AsyncSessionWriter()
         title, title_match, episode = episode_identity(media_path)
         self.snapshot = SessionSnapshot(
@@ -300,14 +327,18 @@ class SessionRecorder:
                 self.writer.submit(self.snapshot)
                 self._last_persist = now
 
-    def record_cue(self, identity: tuple[object, ...]) -> bool:
-        if identity == self._last_cue:
+    def record_cue(self, identity: SessionCue) -> bool:
+        previous = self._last_cue
+        if previous is not None and not identity.is_distinct_from(previous):
+            # A split observation can refine a line or temporarily lose its index match.
+            if not previous.indexed or not identity.indexed or identity.start_ms is not None:
+                self.revise_cue(identity)
             return False
         self._last_cue = identity
         self._publish(cue_count=self.snapshot.cue_count + 1)
         return True
 
-    def revise_cue(self, identity: tuple[object, ...]) -> None:
+    def revise_cue(self, identity: SessionCue) -> None:
         """Replace the provisional identity of the most recently counted cue."""
         self._last_cue = identity
 

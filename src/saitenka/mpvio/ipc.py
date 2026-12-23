@@ -160,7 +160,7 @@ class MpvIPC:
         self._connection_sink: Callable[[str, int], None] | None = None
         self._session_loop: SessionLoop | None = None
         self._runtime_gateway: RuntimeGateway | None = None
-        self._pending: dict[int, tuple[int, Future[dict]]] = {}
+        self._pending: dict[int, tuple[int, Future[dict], Callable[[], None] | None]] = {}
         self._pending_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._outbound: queue.Queue[
@@ -311,7 +311,7 @@ class MpvIPC:
         if pending is None:
             log.debug("mpv IPC: late/unknown reply %d dropped", request_id)
             return
-        _epoch, future = pending
+        _epoch, future, on_wire_reply = pending
         with otel_metrics.traced(
             "mpv_ipc_reply",
             ipc_connection=self.diagnostic_id,
@@ -322,6 +322,9 @@ class MpvIPC:
         ):
             pass
         if not future.done():
+            # A future callback can run after the waiter wakes or the next event arrives.
+            if on_wire_reply is not None:
+                on_wire_reply()
             future.set_result(msg)
 
     # --- io -----------------------------------------------------------------------------------
@@ -391,6 +394,7 @@ class MpvIPC:
         self,
         *args,
         expected_connection_epoch: int | None = None,
+        on_wire_reply: Callable[[], None] | None = None,
     ) -> IPCRequest:
         """Submit a correlated command without waiting for its reply."""
         future: Future[dict] = Future()
@@ -412,7 +416,7 @@ class MpvIPC:
                 if observed_transition or epoch != required_epoch:
                     future.set_result({"error": "stale-epoch"})
                     return IPCRequest(request_id, epoch, future, accepted=False)
-                self._pending[request_id] = (epoch, future)
+                self._pending[request_id] = (epoch, future, on_wire_reply)
             payload = json.dumps({"command": list(args), "request_id": request_id}).encode() + b"\n"
             from saitenka.mpvio.diagnostics import command_identity
 
@@ -431,13 +435,15 @@ class MpvIPC:
                 self._reject_write(request_id, future, "overloaded")
         return IPCRequest(request_id, epoch, future)
 
-    def command(self, *args, timeout: float | None = None) -> dict:
+    def command(
+        self, *args, timeout: float | None = None, on_wire_reply: Callable[[], None] | None = None
+    ) -> dict:
         """Send a correlated command and wait only for its own reply."""
         # Metrics only (timed, not instrumented) — this runs on effectively every poll tick, and a
         # span per call would flood trace.json for no visualization benefit at that frequency.
         with otel_metrics.timed(otel_metrics.ipc_roundtrip_ms):
             cmd = args[0] if args else "?"
-            request = self.command_async(*args)
+            request = self.command_async(*args, on_wire_reply=on_wire_reply)
             wait = timeout if timeout is not None else 10.0
             try:
                 return request.future.result(timeout=wait)
@@ -516,7 +522,7 @@ class MpvIPC:
                     for request_id, item in self._pending.items()
                     if item[0] != epoch
                 }
-        return [future for _pending_epoch, future in pending.values()]
+        return [future for _pending_epoch, future, _ in pending.values()]
 
     @staticmethod
     def _resolve_pending(futures: list[Future[dict]], result: dict) -> None:
@@ -600,7 +606,7 @@ class MpvIPC:
                         self._connection_epoch += 1
                         retired = [
                             future
-                            for pending_epoch, future in self._pending.values()
+                            for pending_epoch, future, _ in self._pending.values()
                             if pending_epoch == retired_epoch
                         ]
                         self._pending = {

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from saitenka.app.session.mpv_gateway import register_observer_set
-from saitenka.runtime import events, playback
+from saitenka.runtime import EffectFinished, EffectOutcome, Owner, events, playback
 from saitenka.runtime.playback_slice import PlaybackReducer, PlaybackStore
 
 if TYPE_CHECKING:
@@ -28,13 +28,13 @@ OBSERVED_PROPERTIES = (
     "subtitle-layout-revision",
     "options/subtitle-layout",
     "playlist",
+    "sid",  # A snapshot establishes the source and track before its cue.
     "sub-text",
     "sub-text/ass-full",
     "mouse-pos",
     "osd-dimensions",
     "pause",
     "secondary-sub-text",
-    "sid",
     "sub-start",
     "sub-end",
     "sub-delay",
@@ -124,6 +124,7 @@ class PlaybackObservationController:
         self._startup = startup
         self._store = PlaybackStore(ipc, reducer=PlaybackReducer())
         self._observing = False
+        self._source_refresh: object | None = None
 
     @property
     def state(self) -> playback.PlaybackState:
@@ -182,6 +183,76 @@ class PlaybackObservationController:
         for name, value in properties.items():
             self.dispatch(events.PropertySeeded(name, value))
         self._observing = True
+
+    def refresh_source(self, path: object) -> None:
+        """A new file's observations can precede its path and never be repeated."""
+        request = self._source_refresh = object()
+        if not path or not self.observing:
+            return
+        connection = self.state.connection
+
+        def finished(reply: EffectFinished, name: str) -> None:
+            if (
+                self._source_refresh is request
+                and self.state.connection == connection
+                and name in self.state.pending_source
+                and reply.outcome is EffectOutcome.SUCCEEDED
+                and reply.result is not None
+            ):
+                self.observe(name, reply.result)
+
+        for name in playback.SOURCE_PROPERTIES:
+            if name not in self.state.pending_source:
+                continue
+            self._ipc.submit_runtime_mpv(
+                owner=Owner.SUBTITLE,
+                identity=f"refresh-source-{name}",
+                command=("get_property", name),
+                timeout_s=10.0,
+                on_finished=lambda reply, prop=name: finished(reply, prop),
+            )
+
+    def refresh_track_cue(self, sid: object) -> None:
+        # Only a nonempty pre-switch observation could be the new track's first line.
+        if sid and sid != "no" and self.state.value("sub-text"):
+            self.refresh_loaded_cue(self.state.value("path"))
+
+    def refresh_loaded_cue(self, path: object) -> None:
+        before = self.state
+        if not self.observing or not before.cue.awaiting_text or before.value("path") != path:
+            return
+
+        # Index adoption also advances media, but leaves the file and its pending cue intact.
+        source = self._source_refresh
+
+        def finished(reply: EffectFinished) -> None:
+            current = self.state
+            if (
+                reply.outcome is EffectOutcome.SUCCEEDED
+                and isinstance(reply.result, str)
+                and current.connection == before.connection
+                and self._source_refresh is source
+                and current.value("path") == path
+                and current.track == before.track
+                and current.cue.cue == before.cue.cue
+                and current.cue.awaiting_text
+            ):
+                self.observe("sub-text", reply.result)
+
+        self._ipc.submit_runtime_mpv(
+            owner=Owner.SUBTITLE,
+            identity="refresh-loaded-cue",
+            command=("get_property", "sub-text"),
+            timeout_s=10.0,
+            on_finished=finished,
+        )
+
+    def verified_colored_copy(self, tracks: list[dict], sid: int) -> None:
+        self.install_seed({"track-list": tracks, "sid": sid})
+        # A cue can arrive during the swap. The equivalent copy need not echo its text.
+        text = self.state.value("sub-text")
+        if self.cue.awaiting_text and text:
+            self.observe("sub-text", text)
 
     def start(self, *, connection_replaced: bool = False) -> dict[str, dict]:
         replies = register_observer_set(self._ipc, OBSERVED_PROPERTIES)
