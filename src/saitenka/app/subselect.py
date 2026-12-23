@@ -733,7 +733,7 @@ def prepare_attach_startup(ipc, opts: AttachSubtitleOptions):
     status = ""
     if opts.sub_file or opts.jimaku_force:
         status = ensure_jp_subs(ipc, opts)
-    elif not has_track_for_slang(ipc, opts.slang):
+    elif not has_track_for_slang(_sub_tracks(ipc), opts.slang):
         status = _adopt_cached_subtitle(ipc, opts)
 
     startup = select_initial(ipc, opts.slang, opts.second_language)

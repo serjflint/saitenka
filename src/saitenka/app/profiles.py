@@ -17,6 +17,7 @@ resolving a profile never drags in fugashi.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 
@@ -149,6 +150,21 @@ def profile_names(cfg: dict) -> list[str]:
     return sorted(_named_profiles(cfg))
 
 
+def profile_exists(cfg: dict, name: object) -> bool:
+    return name is None or (
+        isinstance(name, str)
+        and (name in {"", "default"} or isinstance(_named_profiles(cfg).get(name), dict))
+    )
+
+
+def mining_enabled(cfg: dict, *, override: bool | None = None) -> bool:
+    """An explicit mining flag cannot authorize an unknown destination."""
+    if not profile_exists(cfg, cfg.get("active_profile")):
+        return False
+    mc = _table(cfg, "mine")
+    return override if override is not None else mc.get("enabled", bool(mc)) is True
+
+
 def _active_profile_table(cfg: dict, override: str | None = None) -> tuple[str | None, dict]:
     """``(name, raw)`` for the active profile: the ``[profile]`` singular default table (what
     ``saitenka config`` edits) with ``[profiles.<name>]`` overlaid on top. ``name`` is the selector
@@ -158,11 +174,11 @@ def _active_profile_table(cfg: dict, override: str | None = None) -> tuple[str |
     name = override or cfg.get("active_profile")
     raw = dict(_table(cfg, "profile"))  # singular default-profile table
     profiles = _named_profiles(cfg)
-    if name:
+    if isinstance(name, str) and name:
         named = profiles.get(name)
         if isinstance(named, dict):
             raw.update(named)  # named overlay on top of the default table
-    return name, raw
+    return name if isinstance(name, str) else None, raw
 
 
 # Flat-cfg keys a profile scopes (D4/D6). ``dicts``/``freq``/``pitch`` are dictionary TITLE lists — a
@@ -275,8 +291,15 @@ def resolve_launch_identity(
     derive the effective slang + switcher cycle. The ONE place this happens, so a profile-aware field
     can't drift between the two entrypoints. ``cfg`` is the raw loaded config; the returned ``cfg`` is
     the scoped one the dep builders read."""
-    if profile_override:  # --profile beats the config's active_profile selector for this launch
+    if not profile_exists(cfg, profile_override):
+        raise ValueError(f"no profile named {profile_override!r}")
+    if profile_override:
         cfg = {**cfg, "active_profile": profile_override}
+    if not profile_exists(cfg, cfg.get("active_profile")):
+        logging.getLogger(__name__).warning(
+            "Unknown saved profile %r. Mining disabled until a valid profile is selected.",
+            cfg["active_profile"],
+        )
     active = resolve_profile(cfg)
     return LaunchIdentity(
         cfg=scope_config(cfg),

@@ -185,12 +185,12 @@ def unavailable_fetch(request: SubtitleFetchRequest) -> SubtitleFetchResult:
     )
 
 
-def has_track_for_slang(ipc, slang: str) -> bool:
+def has_track_for_slang(tracks: list[dict], slang: str) -> bool:
     """Whether a subtitle track is TAGGED with one of ``slang``'s languages — no untagged fallback
     (unlike :func:`discover_tracks`, which grabs the first track when nothing matches). The live profile
     switcher gates on this: cycling to a language the file has no track for keeps the current track and
     warns, instead of silently grabbing an unrelated one."""
-    return _matching_tagged_track(sub_tracks(ipc), wanted_languages(slang)) is not None
+    return _matching_tagged_track(tracks, wanted_languages(slang)) is not None
 
 
 def discover_tracks(ipc, slang: str = "ja,jpn,jp", second_slang: str = "en") -> SubtitleTracks:
@@ -315,10 +315,11 @@ def clear_secondary(ipc) -> None:
     _send(ipc, "clear-secondary", "set_property", "secondary-sid", "no")
 
 
-def select_translation(ports: TrackPorts, slang: str, second_slang: str) -> None:
+def select_translation(
+    ports: TrackPorts, found: SubtitleTracks, slang: str, second_slang: str
+) -> None:
     """Publish a degraded profile's criteria and keep the active role coherent."""
     state = ports.tracks()
-    found = discover_tracks(ports.ipc, slang, second_slang)
     translation_sid = found.en_sid
     if state.language == MAIN_LANG:
         jp_sid = state.primary_sid
@@ -336,7 +337,7 @@ def select_translation(ports: TrackPorts, slang: str, second_slang: str) -> None
     ):
         select_track(ports, found.en_sid, SECOND_LANG)
         return
-    if ports.translation_visible():
+    if ports.translation_visible() and (jp_sid is not None or translation_sid is not None):
         setup_secondary(ports)
     else:
         release_secondary(ports)

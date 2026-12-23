@@ -20,9 +20,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from saitenka import otel_metrics
+from saitenka.app.config import resolve_dictdb
 from saitenka.app.features.mining.mining_controller import MiningIdentity, MiningSpec, MiningTarget
 from saitenka.app.mining_config import mine_config_from
 from saitenka.app.overlay_ids import OverlayId
+from saitenka.app.profiles import mining_enabled, scope_profile_config
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -70,6 +72,8 @@ def _build_dict_set(
     freq_titles: list[str],
     pitch_titles: list[str],
     language: str = "jp",
+    *,
+    warn_missing: bool = True,
 ):
     """Returns ``(dict_set, freq_rows)`` — ``freq_rows`` is reused by ``_load_freq_dict`` so it isn't
     re-resolved. A configured title with no imported dictionary is warned and skipped."""
@@ -85,7 +89,7 @@ def _build_dict_set(
         freq_rows, f_miss = db.resolve(freq_titles)
         p_rows, p_miss = db.resolve(pitch_titles)
         for kind, miss in (("dict", d_miss), ("freq", f_miss), ("pitch", p_miss)):
-            if miss:
+            if miss and warn_missing:
                 import sys
 
                 from saitenka.app.dictionary import _MISSING_HINT
@@ -101,27 +105,23 @@ def _build_dict_set(
     return dict_set, freq_rows
 
 
-def make_dict_scoper(cfg: dict):
-    """A ``profile → DictionarySet | None`` callable the live switcher uses to re-scope dictionaries on
-    a profile cycle (#254 W3). Captures the raw ``cfg`` and one DB handle; each call resolves that
-    profile's scoped ``dicts``/``freq``/``pitch`` titles (``None`` when it scopes none, i.e. inherits the
-    top-level set — the reader then keeps its current dict set). Cheap: ``from_db`` resolves titles to
-    rows, it doesn't bulk-load (lookups stay lazy SQL)."""
+def make_dict_scoper(cfg: dict, *, config_for=None):
+    """Resolve the same titles as the asynchronous dependency build."""
     from saitenka.app.dictdb import DictionaryDb
-    from saitenka.app.dictionary import DictionarySet
-    from saitenka.app.profiles import scope_config
 
-    db = DictionaryDb.open()
+    db = DictionaryDb.open(db_opts=resolve_dictdb(cfg))
 
     def scope(profile):
-        override = None if profile.name == "default" else profile.name
-        scoped = scope_config(cfg, override=override)
-        dicts = scoped.get("dicts") or []
-        freq = scoped.get("freq") or []
-        pitch = scoped.get("pitch") or []
-        if not (dicts or freq or pitch):
-            return None
-        return DictionarySet.from_db(db, dicts, freq, pitch, language=profile.langs.main)
+        scoped = config_for(profile) if config_for else scope_profile_config(cfg, profile)
+        dictionaries, _ = _build_dict_set(
+            db,
+            scoped.get("dicts") or [],
+            scoped.get("freq") or [],
+            scoped.get("pitch") or [],
+            profile.langs.main,
+            warn_missing=False,  # The background build reports missing titles.
+        )
+        return dictionaries
 
     return scope
 
@@ -241,12 +241,12 @@ def mining_spec_from_config(
     cfg: dict,
     identity: MiningIdentity,
     *,
-    enabled: bool = True,
+    enabled: bool | None = None,
 ) -> MiningSpec:
     """Resolve the desired local target without contacting Anki."""
     raw = cfg.get("mine")
     mc = raw if isinstance(raw, dict) else {}
-    if not enabled or not mc:
+    if not mc or not mining_enabled(cfg, override=enabled):
         return MiningSpec.disabled(identity)
     prepared = mine_config_from(mc)
     effective = {**mc, "deck": prepared.deck, "model": prepared.model}
@@ -314,7 +314,7 @@ def build_reader_deps(
     cfg: dict,
     *,
     color: bool = True,
-    mine: bool = True,
+    mine: bool | None = None,
     known_words: str = "",
     on_anki_unreachable=None,
     on_known_words_error=None,
@@ -349,6 +349,7 @@ def build_reader_deps(
 
     _mc = cfg.get("mine")
     mc = _mc if isinstance(_mc, dict) else {}
+    mine = mining_enabled(cfg, override=mine)
     want_scorer = color or known_cfg or freq_titles or bool(fallback_words)
 
     from concurrent.futures import ThreadPoolExecutor
@@ -358,7 +359,7 @@ def build_reader_deps(
     from saitenka.app.dictdb import DictionaryDb
 
     with otel_metrics.traced("dictdb_open"):
-        db = DictionaryDb.open()
+        db = DictionaryDb.open(db_opts=resolve_dictdb(cfg))
     known_cache = KnownWordCache.open(db.path.with_name("anki-known.sqlite"), legacy_path=db.path)
     # Fan the independent pieces of this out across threads (free-threaded build → real parallelism,
     # not just I/O interleaving): Anki launch/poll, dict-title resolution, and the JLPT table load

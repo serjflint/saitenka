@@ -97,12 +97,12 @@ def run(  # noqa: PLR0913  # cyclopts CLI signature — flags are individual par
         ),
     ] = None,
     mine: Annotated[
-        bool,
+        bool | None,
         cyclopts.Parameter(
             negative="--no-mine",
             help="one-key mining to Anki (default: on when [mine] is configured; --no-mine to disable)",
         ),
-    ] = bool(_mine_cfg.get("enabled", bool(_mine_cfg))),
+    ] = None,
     # None = flag not passed → the active profile's (or runtime [mine]'s) deck/model is resolved at
     # runtime in run_impl (#254). This makes the default honor --config AND a profile, not the
     # import-time default-path config baked into a literal default. An explicit flag still wins.

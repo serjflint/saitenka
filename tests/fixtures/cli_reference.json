@@ -502,7 +502,7 @@
     {
       "id": "profile-cli-commands-6",
       "input": {
-        "config": "active_profile = \"german\"\n",
+        "config": "active_profile = \"german\"\n[profiles.french]\n",
         "args": [
           "profile",
           "use",
@@ -514,7 +514,10 @@
         "exit_code": 0,
         "error": null,
         "config": {
-          "active_profile": "french"
+          "active_profile": "french",
+          "profiles": {
+            "french": {}
+          }
         },
         "stdout": []
       }

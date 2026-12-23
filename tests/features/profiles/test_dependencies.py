@@ -242,3 +242,123 @@ def test_dependency_dictionary_uses_the_selected_language(tmp_path, source):
     token = Token("missing", "missing", "", "WORD", 0, 7)
     entry = dictionaries.entry_for(token)
     assert (dictionaries.language, entry.defs[0].content[0]) == ("fr", "(not found in dictionary)")
+
+
+@pytest.mark.parametrize(
+    ("active", "enabled"),
+    [
+        ("study", False),
+        ("stduy", False),
+        (["study"], False),
+        ({"study": True}, False),
+        ("other", True),
+    ],
+)
+def test_attach_mining_respects_selected_profile(monkeypatch, active, enabled):
+    from saitenka.app.features.mining.mining_controller import MiningIdentity
+    from saitenka.app.profiles import resolve_launch_identity
+
+    cfg = {
+        "active_profile": active,
+        "mine": {"deck": "A"},
+        "profiles": {"study": {"mine": {"enabled": False}}, "other": {"mine": {"deck": "B"}}},
+    }
+    launch = resolve_launch_identity(cfg, profile_override=None, slang="jp")
+    monkeypatch.setattr(anki_mod, "Anki", lambda: "ANKI")
+    spec = reader_deps.mining_spec_from_config(launch.cfg, MiningIdentity(launch.profile.name, 0))
+    _, client, mc, _ = reader_deps.build_reader_deps(launch.cfg, color=False)
+    assert (client is not None, mc.deck if mc else None, spec.enabled) == (
+        enabled,
+        "B" if enabled else None,
+        enabled,
+    )
+
+
+@pytest.mark.parametrize(("override", "expected"), [(None, "猫"), ({"dicts": ["B"]}, "犬")])
+def test_return_to_default_uses_effective_dictionary(tmp_path, override, expected):
+    import dicthelp
+
+    from saitenka.app.profiles import configured_profiles
+
+    for title, term in [("A", "猫"), ("B", "犬")]:
+        dicthelp.load_dict(
+            dicthelp.term_zip(tmp_path / (title + ".zip"), title, [(term, term, [title])])
+        )
+    cfg = {"dicts": ["A"], "profiles": {"second": {"dicts": ["B"]}}, "active_profile": "second"}
+    default = configured_profiles(cfg)[0]
+    config_for = (lambda _profile: override) if override else None
+    dictionaries = reader_deps.make_dict_scoper(cfg, config_for=config_for)(default)
+    assert dictionaries.terms_exist(["猫", "犬"]) == {expected}
+
+
+def test_missing_profile_titles_keep_the_same_fallback_during_loading():
+    from saitenka.app.profiles import resolve_launch_identity
+
+    cfg = {"profiles": {"study": {"dicts": ["Not imported"]}}}
+    selected = resolve_launch_identity(cfg, profile_override="study", slang="jp")
+    immediate = reader_deps.make_dict_scoper(cfg)(selected.profile)
+    _, _, _, loaded = reader_deps.build_reader_deps(selected.cfg, color=False)
+    assert immediate is loaded is None
+
+
+@pytest.mark.parametrize("entry_point", ["run", "attach", "switch"])
+def test_selected_reader_uses_explicit_dictionary_cache(tmp_path, entry_point):
+    import dicthelp
+    from saitenka_dict import SqliteDictionaryStore, Translator
+    from saitenka_tokenize.japanese import Token
+
+    from saitenka.app.config import load_config
+    from saitenka.app.launch.run import RunDepsRequest, _build_run_deps
+    from saitenka.app.profiles import resolve_launch_identity
+
+    (tmp_path / "overlay.toml").write_text(
+        "[dictdb]\nmmap_size = 0\ncache_size_kib = 111\nentry_cache_max = 4\n"
+    )
+    explicit = tmp_path / "explicit.toml"
+    explicit.write_text(
+        "[dictdb]\nmmap_size = 1048576\ncache_size_kib = 222\nentry_cache_max = 1\n"
+        '[profiles.study]\ndicts = ["Study"]\n'
+    )
+    archive = dicthelp.term_zip(
+        tmp_path / "study.zip", "Study", [("猫", "ねこ", ["cat"]), ("犬", "いぬ", ["dog"])]
+    )
+    dicthelp.load_dict(archive)
+    cfg = load_config(explicit)
+    selected = resolve_launch_identity(cfg, profile_override="study", slang="jp")
+    if entry_point == "run":
+        _, _, _, dictionaries = _build_run_deps(
+            RunDepsRequest(
+                scoped_cfg=selected.cfg,
+                mine=False,
+                mine_deck="",
+                mine_model="",
+                mine_key="",
+                mine_all_key="",
+                mine_normalize_audio=False,
+                mine_animated_screenshot=False,
+                raw_mine={},
+                known_cfg=None,
+                known="",
+                color=False,
+                dict_titles=selected.cfg["dicts"],
+                freq_titles=[],
+                pitch_titles=[],
+                language=selected.language,
+            )
+        )
+    elif entry_point == "attach":
+        _, _, _, dictionaries = reader_deps.build_reader_deps(selected.cfg, color=False)
+    else:
+        dictionaries = reader_deps.make_dict_scoper(cfg)(selected.profile)
+
+    assert dictionaries is not None
+    for term, reading, gloss in (("猫", "ねこ", "cat"), ("犬", "いぬ", "dog")):
+        entry = dictionaries.entry_for(Token(term, term, reading, "名詞", 0, 1))
+        assert entry.defs[0].content == [gloss]
+    assert dictionaries.decoded_entry_count() == 1
+    assert isinstance(dictionaries.source, Translator)
+    store = dictionaries.source.store
+    assert isinstance(store, SqliteDictionaryStore)
+    connection = store._conn()
+    assert connection.execute("PRAGMA cache_size").fetchone() == (-222,)
+    assert connection.execute("PRAGMA mmap_size").fetchone() == (1048576,)
