@@ -110,7 +110,7 @@ def panel_key(
 ) -> PanelKey:
     # anki_ok is live (rebuilds the cached panel when Anki opens/closes; stable within its ~3s TTL).
     # ``phrase`` is the word's stacked multi-token terms — the base word's, or a nested scan's
-    # longest-match under the cursor (コンサート over コン); empty for prefetch and clicked links.
+    # longest-match under the cursor (コンサート over コン); empty for lookahead and clicked links.
     return PanelKey(
         tok.lemma,
         tok.surface,
@@ -341,7 +341,7 @@ def _build_panel(
         layout_backend=style.layout_engine,
     ):
         # The base tooltip stacks the hovered word's longer phrase terms (passed in); nested popups
-        # (inner scanned words) and prefetch pass none and look up the bare word only.
+        # (inner scanned words) can have their own phrase context.
         entry = entry_for_tok(
             tok,
             inflected,

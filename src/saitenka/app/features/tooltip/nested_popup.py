@@ -78,7 +78,7 @@ def show_nested(ports: TipPorts, panel: PanelPorts, lookup: WordLookup, sb) -> N
         lookup.submit(
             NestedMetadataRequest(
                 NestedMetadataKey(
-                    lookup.prefetch_gen,
+                    lookup.interaction_generation,
                     lookup.dependency_gen,
                     lookup.mined.generation,
                     id(ports.tip.view.state),
@@ -129,7 +129,7 @@ def apply_nested_metadata(ports: TipPorts, panel: PanelPorts, lookup: WordLookup
     if (
         result.error
         or result.token is None
-        or key.generation != lookup.prefetch_gen
+        or key.generation != lookup.interaction_generation
         or key.dependency_generation != lookup.dependency_gen
         or key.mined_generation != lookup.mined.generation
         or key.tooltip_origin != id(ports.tip.view.state)

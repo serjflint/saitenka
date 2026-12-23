@@ -1355,9 +1355,9 @@ def test_prefetch_queues_cheap_warm_while_just_playing(monkeypatch):
     ipc = FakeIPC()
     ipc.props["pause"] = False  # playing, not engaged
     r = _reader_with_word(ipc)
-    g0 = r.graph.tooltip_preparation.generation
+    g0 = r.graph.tooltip.prefetch_snapshot.generation
     item = _captured_prefetch_items(r, monkeypatch)[0]
-    assert r.graph.tooltip_preparation.generation == g0 + 1
+    assert r.graph.tooltip.prefetch_snapshot.generation == g0 + 1
     assert item.token.surface == "本命"
     assert item.inflected == "本命"
     assert item.full is False  # idle-time warm only, no layout/drawing

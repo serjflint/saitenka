@@ -159,7 +159,7 @@ def test_metadata_completion_refuses_facts_that_changed_after_submission(make_se
 @pytest.mark.parametrize(
     ("field", "value", "worth_re_asking"),
     [
-        ("generation", 99, True),  # prefetch queue epoch — the hover's own arrival bumps it
+        ("generation", 99, True),
         ("mined_generation", 99, True),  # the mined set moved; the word did not
         ("dependency_generation", 99, False),  # different dictionaries, so a different answer
         ("cue_identity", "another-cue", False),
@@ -179,7 +179,7 @@ def test_same_target_excuses_the_epochs_and_no_other_field(field, value, worth_r
     assert key.same_target(replace(key, **{field: value})) is worth_re_asking
 
 
-def test_a_hover_survives_the_prefetch_generation_its_own_arrival_bumps(make_session):
+def test_same_hover_retries_metadata_after_preparation_is_canceled(make_session):
     submitted = []
     reader = _hover_reader(make_session, submitted)
     Driver(reader).move_to_word(0)
@@ -260,6 +260,49 @@ def test_same_word_movement_retries_only_failed_metadata(make_session, outcome, 
             )
         )
     assert reader.graph.tooltip.observation().metadata.terms == ("猫",)
+
+
+@pytest.mark.parametrize("prior", ["playing", "reset"])
+def test_prefetch_does_not_cancel_the_hover_being_composed(make_session, prior):
+    metadata, composition = [], []
+    reader = _hover_reader(
+        make_session, metadata, engaged=lambda **kwargs: composition.append(kwargs) or True
+    )
+    tooltip = reader.graph.tooltip
+    if prior == "playing":
+        tooltip.update_prefetch()
+    else:
+        reader.graph.tooltip_preparation.invalidate_dependencies(tooltip)
+    previous = tooltip.prefetch_snapshot.generation
+    x, y = Driver(reader).word_center(0)
+    reader.graph.ipc.set_prop("mouse-pos", {"hover": True, "x": x, "y": y})
+    tooltip.update_hover()
+    lookup = metadata[0]
+    lookup["on_finished"](
+        EffectFinished(
+            EffectId(1),
+            Owner.INTERACTION,
+            lookup["identity"],
+            EffectOutcome.SUCCEEDED,
+            result=hover_metadata.run_metadata(lookup["request"], threading.Event()),
+        )
+    )
+    compose = composition[0]
+    result = tooltip.run_engaged(compose["request"])
+
+    tooltip.update_prefetch()
+    assert tooltip.prefetch_snapshot.generation > previous
+    compose["on_finished"](
+        EffectFinished(
+            EffectId(2),
+            Owner.INTERACTION,
+            compose["identity"],
+            EffectOutcome.SUCCEEDED,
+            result=result,
+        )
+    )
+
+    assert tooltip.surface_state().view.rect is not None
 
 
 def test_replacement_during_composition_repeats_hover_lookup(make_session, tmp_path):
