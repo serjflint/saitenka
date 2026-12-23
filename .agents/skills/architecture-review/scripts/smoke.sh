@@ -14,6 +14,9 @@ have() { test -e "$1" || { echo "MISSING: $1"; fail=1; }; }
 have tools/arch_map.py             # four of the ten axes come from this one view
 have tools/port_probe_census.py    # a meter the review is told to read before quoting
 have tools/reducer_purity.py       # the meter scoped narrower than its name
+have PRINCIPLES.md
+have .agents/skills/architecture-review/references/peers.md
+have .agents/architecture-review/scripts/due.sh
 have BENCHMARKS.md                 # where a performance claim is cited from
 have ARCHITECTURE.md               # the static view the review judges against the code
 have docs/contributing/runtime.md  # the invariant page — declared, ungated, and to be distrusted

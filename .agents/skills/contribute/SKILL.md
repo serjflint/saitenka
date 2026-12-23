@@ -50,6 +50,9 @@ Outside that named handoff, the ordinary loop below remains unchanged.
 
 1. **Restore context first.** Memory, Basic Memory, the relevant issues/PRs. Don't diagnose
    from a blank slate — half the answer is usually already recorded.
+   For Saitenka, check the [review cadence](../../architecture-review/SPEC.md#cadence).
+   Run due reviews separately from the change reviewer. Respect the user's scope and
+   report deferred work when a review cannot run.
 2. **Diagnose to root cause — grounded and offline.** The signature move: reconstruct the
    real production input and run the pure function/seam offline until the cause is
    deterministic. **Name the class before proposing a fix** — selection vs grounding, symptom
@@ -58,7 +61,10 @@ Outside that named handoff, the ordinary loop below remains unchanged.
    artifact that would falsify it** — the signature, the AST classification, the API field. A
    clean correlation is more suspicious, not less. **State the discriminator in the finding**, so a
    later reader can check the claim without redoing the work.
-3. **Check the design against `ARCHITECTURE.md` before writing it.** Its "Composition and
+3. **Check the design against [PRINCIPLES.md](../../../PRINCIPLES.md) and `ARCHITECTURE.md`.**
+   Name the user outcome and a simpler option. For a consequential architecture decision,
+   use the peer comparison in [architecture-review](../architecture-review/SKILL.md).
+   The architecture document's "Composition and
    extension seams" section says where a feature is *supposed* to plug in — which layer, which
    registration, which gate will refuse you — and `docs/contributing/runtime.md` says how. A design
    that needs a new host member or a `SessionController` parameter is not blocked by a gate being fussy; it has

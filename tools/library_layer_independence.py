@@ -18,13 +18,14 @@ from __future__ import annotations
 import ast
 import subprocess
 import sys
+from importlib.util import resolve_name
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "src/saitenka/app/"
 
 
-def _app_imports(tree: ast.Module) -> list[tuple[int, str]]:
+def _app_imports(tree: ast.Module, package: str) -> list[tuple[int, str]]:
     """Every name in this module that resolves to the application package.
 
     `ast.walk` ignores the enclosing statement, so an import nested in `if TYPE_CHECKING:` is found
@@ -32,15 +33,12 @@ def _app_imports(tree: ast.Module) -> list[tuple[int, str]]:
     """
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "saitenka":
-            found.extend(
-                (node.lineno, f"from saitenka import {alias.name}")
-                for alias in node.names
-                if alias.name == "app"
-            )
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            if node.module == "saitenka.app" or node.module.startswith("saitenka.app."):
-                found.append((node.lineno, f"from {node.module} import ..."))
+        if isinstance(node, ast.ImportFrom):
+            module = resolve_name("." * node.level + (node.module or ""), package)
+            if module == "saitenka" and any(alias.name == "app" for alias in node.names):
+                found.append((node.lineno, "from saitenka import app"))
+            elif module == "saitenka.app" or module.startswith("saitenka.app."):
+                found.append((node.lineno, f"from {module} import ..."))
         elif isinstance(node, ast.Import):
             found.extend(
                 (node.lineno, f"import {alias.name}")
@@ -52,8 +50,12 @@ def _app_imports(tree: ast.Module) -> list[tuple[int, str]]:
 
 def tracked_library_sources() -> list[str]:
     listing = subprocess.run(
-        ["git", "ls-files", "src/saitenka"], capture_output=True, text=True, cwd=ROOT, check=True
-    ).stdout.split()
+        ["git", "ls-files", "-z", "src/saitenka"],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=True,
+    ).stdout.split("\0")
     return [f for f in listing if f.endswith(".py") and not f.startswith(APP)]
 
 
@@ -61,7 +63,8 @@ def violations() -> list[tuple[str, int, str]]:
     found: list[tuple[str, int, str]] = []
     for name in tracked_library_sources():
         tree = ast.parse((ROOT / name).read_text(encoding="utf-8"), filename=name)
-        found.extend((name, line, detail) for line, detail in _app_imports(tree))
+        package = ".".join(Path(name).relative_to("src").parent.parts)
+        found.extend((name, line, detail) for line, detail in _app_imports(tree, package))
     return sorted(found)
 
 

@@ -41,8 +41,7 @@ guard against a scope lie can itself be a partial guard.
 - **argued** — prose only. This is the debt, and the review's agenda.
 
 Two numbers, never one: `argued = 0` and `never censused` must not read the same (class 7 applies to
-the census itself). Do not census every docstring — scope to modules owning a **shared resource**: a
-lock, a thread, a cache, a socket, a file another process maps, a process lifetime.
+the census itself). Do not census every docstring — use the [census scope](../../../architecture-review/SPEC.md) for shared resources, cross-feature policy and harness decisions.
 
 ## What this is not
 

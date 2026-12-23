@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 
+import library_layer_independence as checker
 import pytest
 from library_layer_independence import _app_imports, tracked_library_sources, violations
 
@@ -23,6 +24,31 @@ if TYPE_CHECKING:
 
 def test_the_tree_is_clean_today():
     assert violations() == []
+
+
+@pytest.mark.parametrize(
+    ("name", "statement", "forbidden"),
+    [
+        ("render/example.py", "from saitenka.app.config import load_config", True),
+        ("render/example.py", "from ..app.config import load_config", True),
+        ("render/__init__.py", "from .. import app as application", True),
+        ("render/nested/example.py", "from ...app import config", True),
+        ("render/example.py", "from . import flow", False),
+        ("render/example.py", "from .app import config", False),
+    ],
+)
+def test_typing_import_is_resolved_from_its_source_package(
+    tmp_path, monkeypatch, name, statement, forbidden
+):
+    source = "src/saitenka/" + name
+    path = tmp_path / source
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        f"from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    {statement}\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(checker, "ROOT", tmp_path)
+    monkeypatch.setattr(checker, "tracked_library_sources", lambda: [source])
+    assert bool(violations()) is forbidden
 
 
 def test_the_census_is_not_empty():
@@ -44,7 +70,7 @@ def test_the_census_is_not_empty():
     ],
 )
 def test_every_shape_of_an_application_import_is_caught(label, source):
-    assert _app_imports(ast.parse(source)), f"{label} import evaded the gate"
+    assert _app_imports(ast.parse(source), "saitenka.render"), f"{label} import evaded the gate"
 
 
 @pytest.mark.parametrize(
@@ -59,4 +85,4 @@ def test_every_shape_of_an_application_import_is_caught(label, source):
     ],
 )
 def test_a_non_import_mention_of_the_application_is_not_a_violation(source):
-    assert _app_imports(ast.parse(source)) == []
+    assert _app_imports(ast.parse(source), "saitenka.render") == []

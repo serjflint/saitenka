@@ -128,8 +128,9 @@ What to verify after a change that could touch rendering, coloring, mining, or t
     rather than duplicating it here. Authoring a test the house way is the **`write-test` skill**
     (`.agents/skills/write-test/`).
 
-Inner loop (not a gate): `uv run poe affected` runs only the tests a change can touch — seconds instead
-of the full suite, for the edit→feedback cycle.
+Use `uv run poe affected` for quick feedback on application changes. It estimates impact from
+static imports and can miss dynamic dependencies. Editing a sibling package's Python sources
+triggers the full default application tier. Run that package's own tests separately.
 
 ## Optional: agent intelligence stack
 
