@@ -79,7 +79,9 @@ class MiningOperationRequest:
 _ACTION_NAMES = tuple(field.name for field in fields(miner.MiningApply))
 
 
-def _recording_apply(journal: MiningActionJournal) -> miner.MiningApply:
+def _recording_apply(
+    journal: MiningActionJournal, *, record_link: Callable[..., bool | None] | None = None
+) -> miner.MiningApply:
     def callback(name: str) -> Callable[..., None]:
         return lambda *args: journal.record(name, args)
 
@@ -94,7 +96,7 @@ def _recording_apply(journal: MiningActionJournal) -> miner.MiningApply:
         preview_existing=callback("preview_existing"),
         preview_mined=callback("preview_mined"),
         record_mined=callback("record_mined"),
-        record_link=callback("record_link"),
+        record_link=record_link or callback("record_link"),
         commit_mined=callback("commit_mined"),
         offer_merge=callback("offer_merge"),
         merge_finished=callback("merge_finished"),
@@ -126,7 +128,7 @@ def _run_operation(request: MiningOperationRequest, cancelled: threading.Event) 
 
     transaction = replace(
         request.transaction,
-        apply=_recording_apply(journal),
+        apply=_recording_apply(journal, record_link=request.transaction.apply.record_link),
         cancelled=is_cancelled,
     )
     if request.kind is OperationKind.MERGE:

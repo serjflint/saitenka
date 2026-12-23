@@ -275,7 +275,9 @@ def _refresh_deck(
     cache = known_cache_for(store)
     cached = cache.read([deck])[deck]  # {note_id: (mod, [[surface, reading]])}
     ids = client.find_notes(f'deck:"{deck}"')
-    mods = {n["noteId"]: n["mod"] for n in client.notes_mod_time(ids)}
+    # The published 0.1.0 client exposes this action only through call().
+    times = client.call("notesModTime", notes=ids) or []
+    mods = {n["noteId"]: n["mod"] for n in times}
     changed = (
         ids if force_full else [i for i in ids if mods.get(i) != (cached.get(i) or (None,))[0]]
     )

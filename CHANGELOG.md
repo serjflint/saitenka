@@ -9,6 +9,7 @@ logs.
 
 ### Fixed
 
+- Mining counts confirmed Anki writes and warns when the result is uncertain or the local scene link cannot be saved.
 - Reimporting a loaded dictionary refreshes subsequent lookups, including tooltip images.
   Moving within a word retries a failed hover lookup.
 - Uninstall now requires confirmation or an explicit `--yes`. It removes recognized Saitenka

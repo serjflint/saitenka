@@ -381,7 +381,7 @@ def _mined_row(card: MinedCard, *, active: bool) -> SidebarRow:
     text = f"{card.expression}（{card.reading}）" if card.reading else card.expression
     return SidebarRow(
         value=card.note_id,
-        timestamp=_format_time(card.cue_start),
+        timestamp=_format_time(card.cue_start) if card.media_start is not None else "",
         text=text,
         parts=((text.replace("\n", " "), PLAIN),),
         status="mined",
@@ -398,7 +398,11 @@ def _mine_rows(view: SidebarView) -> list[SidebarRow]:
     store = view.mined()
     resolve = _CaptureResolver.from_index(view.index).resolve
     return [
-        _mined_row(card, active=resolve(card.cue_start, card.cue_end) == view.active)
+        _mined_row(
+            card,
+            active=card.media_start is not None
+            and resolve(card.cue_start, card.cue_end) == view.active,
+        )
         for card in store.for_path(view.video)
     ]
 

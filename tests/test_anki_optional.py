@@ -19,6 +19,23 @@ from saitenka.app import anki as anki_mod
 _REAL_REACHABLE = anki_mod.anki_reachable
 
 
+def test_lost_add_reply_warns_to_check_anki_before_retrying(monkeypatch):
+    submitted = []
+
+    class LostReply:
+        def send(self, payload, *, timeout):
+            assert timeout > 0
+            submitted.append(payload["params"]["note"])
+            raise TimeoutError
+
+    client = anki_mod.AnkiConnectClient(transport=LostReply())
+    monkeypatch.setattr(anki_mod, "AnkiConnectClient", lambda *_: client)
+    monkeypatch.setattr(anki_mod, "resolve_anki", lambda: ("localhost", None))
+    with pytest.raises(anki_mod.AnkiError, match="Check Anki before retrying"):
+        anki_mod.Anki().add_note({"deckName": "D"})
+    assert submitted == [{"deckName": "D"}]
+
+
 def test_anki_reachable_is_false_when_the_one_client_cannot_connect(monkeypatch):
     def down(_self, *_a, **_k):
         raise OSError("connection refused")
@@ -118,3 +135,53 @@ def test_run_reports_whether_anki_was_started(monkeypatch, capsys, tmp_path, lau
 def test_the_suite_default_is_anki_unavailable():
     # Documents the conftest contract: without the anki_up fixture the reachability gate is down.
     assert anki_mod.anki_reachable() is False
+
+
+def test_known_words_degrade_when_raw_client_is_unavailable(tmp_path, monkeypatch):
+    from saitenka_wordstate.cache import KnownWordCache
+
+    class Offline:
+        def send(self, _payload, **_kwargs):
+            raise ConnectionRefusedError
+
+    client = anki_mod.AnkiConnectClient(transport=Offline())
+    monkeypatch.setattr(anki_mod, "AnkiConnectClient", lambda *_: client)
+    monkeypatch.setattr(anki_mod, "resolve_anki", lambda: ("localhost", None))
+    errors = []
+    words = reader_deps._load_known_words(
+        KnownWordCache.open(tmp_path / "cache.sqlite"),
+        {"D": ["Entry"]},
+        fallback_words=["猫"],
+        on_error=errors.append,
+    )
+    assert words.words == {"猫"}
+    assert anki_mod.is_unreachable(errors[0])
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {},
+        {"result": None},
+        {"result": True},
+        {"result": 0},
+        {"result": "12"},
+        {"result": 12},
+        {"result": None, "error": "unknown deck"},
+    ],
+)
+def test_add_requires_confirmed_note_id(monkeypatch, reply):
+    class Response:
+        def send(self, _payload, **_kw):
+            return reply
+
+    client = anki_mod.AnkiConnectClient(transport=Response())
+    monkeypatch.setattr(anki_mod, "AnkiConnectClient", lambda *_: client)
+    monkeypatch.setattr(anki_mod, "resolve_anki", lambda: ("localhost", None))
+    if reply.get("result") == 12:
+        assert anki_mod.Anki().add_note({}) == 12
+    else:
+        with pytest.raises(
+            anki_mod.AnkiError, match=reply.get("error", "Check Anki before retrying")
+        ):
+            anki_mod.Anki().add_note({})

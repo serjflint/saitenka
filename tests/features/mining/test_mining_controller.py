@@ -144,26 +144,28 @@ def test_selecting_a_new_spec_hides_old_target_state_before_return(
     controller.close()
 
 
-def test_seed_for_current_target_merges_local_mines_and_rejects_old_completion(
-    tmp_path, monkeypatch
-) -> None:
+def test_same_deck_profile_round_trip_rejects_old_target_and_seed(tmp_path, monkeypatch) -> None:
     controller, seed, _encounters = _controller(tmp_path, monkeypatch)
+    old_target = controller.active_target
+    assert old_target is not None
     controller.request_seed()
     old = seed.calls[-1]
 
-    identity = MiningIdentity("b", 1)
-    config = MineConfig(deck="Deck B")
-    controller.select_mining_spec(
-        MiningSpec(identity, {"deck": config.deck, "model": config.model})
-    )
-    assert controller.publish_mining_target(MiningTarget(identity, object(), config))
+    config = old_target.config
+    settings = {"deck": config.deck, "model": config.model}
+    controller.select_mining_spec(MiningSpec(MiningIdentity("b", 1), settings))
+    identity = MiningIdentity("a", 2)
+    controller.select_mining_spec(MiningSpec(identity, settings))
+    current_target = MiningTarget(identity, object(), config)
+    assert controller.publish_mining_target(current_target)
     controller.request_seed()
     current = seed.calls[-1]
     controller.record_mined_expression("local")
 
+    assert controller.publish_mining_target(old_target) is False
     _finish(old, {"old"})
-    assert controller.index_snapshot().values == {"local"}
     _finish(current, {"seed"})
+    assert controller.active_target is current_target
     assert controller.index_snapshot().values == {"local", "seed"}
     controller.close()
 
@@ -184,10 +186,11 @@ def test_each_public_operation_samples_a_fresh_encounter(tmp_path, monkeypatch) 
     controller.close()
 
 
-def test_profile_switch_refuses_an_old_mining_completion(tmp_path, monkeypatch) -> None:
+def test_profile_switch_prevents_a_delayed_preflight_from_queuing_a_write(
+    tmp_path, monkeypatch
+) -> None:
     operations = _Submitter()
     controller, _seed, _encounters = _controller(tmp_path, monkeypatch, operation_submit=operations)
-    monkeypatch.setattr(miner, "screenshot", lambda *_args: None)
 
     controller.mine_index(0)
     call = operations.calls[-1]
@@ -204,12 +207,13 @@ def test_profile_switch_refuses_an_old_mining_completion(tmp_path, monkeypatch) 
             Owner.SESSION,
             call["identity"],
             EffectOutcome.SUCCEEDED,
-            result=mining_operation.MiningOutcome(()),
+            result=mining_operation.MiningOutcome((), plan=object()),
         )
     )
 
     assert not controller.operation_pending
     assert "old" not in controller.index_snapshot()
+    assert operations.calls == [call]
     controller.close()
 
 

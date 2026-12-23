@@ -556,6 +556,12 @@ def test_prepare_capture_skips_mpv_without_a_media_marker(make_session):
 def test_delayed_anki_keeps_the_admitted_scene_snapshot(monkeypatch, make_session):
     from util import FakeIPC, await_ready
 
+    from saitenka.app.features.mining.mining_controller import (
+        MiningIdentity,
+        MiningSpec,
+        MiningTarget,
+    )
+
     ipc = FakeIPC()
     ipc.props.update(
         {
@@ -566,7 +572,10 @@ def test_delayed_anki_keeps_the_admitted_scene_snapshot(monkeypatch, make_sessio
         }
     )
     anki = _HeldAddAnki()
-    r = make_session(ipc, services=SessionServices(anki=anki, mining=MineConfig()))
+    config = MineConfig()
+    r = make_session(ipc, services=SessionServices(anki=anki, mining=config))
+    mining = r.graph.mining
+    identity = mining.desired_spec.identity
     r.graph.cue.set_subtitle("本を読む")
     monkeypatch.setattr(miner, "capture_media", lambda *_args, **_kwargs: ("", ""))
     monkeypatch.setattr(PreviewController, "present_mined", _discard_preview)
@@ -577,10 +586,15 @@ def test_delayed_anki_keeps_the_admitted_scene_snapshot(monkeypatch, make_sessio
         await_ready(anki.entered.is_set, "Anki add did not start", pump=r.pump)
         assert r.graph.mining.operation_pending
         r.graph.mining.mine_token(tok)
-        from saitenka.app.features.mining.mining_controller import MiningIdentity, MiningSpec
-
-        switched = MiningIdentity("other", 1)
-        r.graph.mining.select_mining_spec(MiningSpec(switched, {"deck": "Other", "model": "Lapis"}))
+        settings = {"deck": config.deck, "model": config.model}
+        mining.select_mining_spec(
+            MiningSpec(MiningIdentity("other", identity.generation + 1), settings)
+        )
+        returned = MiningIdentity(identity.profile, identity.generation + 2)
+        mining.select_mining_spec(MiningSpec(returned, settings))
+        replacement = _FakeAnki()
+        assert mining.publish_mining_target(MiningTarget(returned, replacement, config))
+        mining.record_mined_expression("current")
         ipc.set_prop("time-pos", 99.0)
         ipc.set_prop("sub-start", 98.0)
         ipc.set_prop("sub-end", 100.0)
@@ -588,7 +602,9 @@ def test_delayed_anki_keeps_the_admitted_scene_snapshot(monkeypatch, make_sessio
         _await_mining(r)
 
         assert len(anki.added) == 1
-        assert "読む" not in r.graph.mining.index_snapshot()
+        assert anki.added[0]["deckName"] == config.deck
+        assert replacement.added == []
+        assert mining.index_snapshot().values == {"current"}
         assert anki.added[0]["fields"]["MiscInfo"].endswith("· 00:21")
         link = r.graph.mining.store.by_note_id(1)
         assert link is not None
@@ -644,6 +660,121 @@ def test_an_anki_add_finishing_after_source_retirement_keeps_its_original_link(
         assert shown == []
     finally:
         anki.release.set()
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(5)
+def test_note_stays_mined_when_local_scene_link_cannot_be_saved(
+    monkeypatch, make_session, tmp_path
+):
+    from util import FakeIPC
+
+    from saitenka.app.features.mining import mined_store
+
+    ipc, anki = FakeIPC(), _FakeAnki()
+    ipc.props.update({"path": "/episode.mkv", "sub-start": 1, "sub-end": 2, "time-pos": 1})
+    reader = make_session(
+        ipc,
+        services=SessionServices(
+            anki=anki, mining=MineConfig(card_format={"Word": "{expression}"})
+        ),
+    )
+    reader.graph.cue.set_subtitle("本を読む")
+    reader.graph.playback.install_seed(dict(ipc.props))
+    token = next(
+        t for t in reader.graph.subtitle_presentation.cue.current.tokens if t.surface == "読む"
+    )
+    toasts = []
+    monkeypatch.setattr(mined_store, "db_path", lambda: tmp_path)
+    monkeypatch.setattr(
+        reader.graph.notifications,
+        "show",
+        lambda text, kind="ok", _seconds=2.8: toasts.append((text, kind)),
+    )
+
+    reader.graph.mining.mine_token(token)
+    _await_mining(reader)
+
+    assert [note["fields"]["Word"] for note in anki.added] == ["読む"]
+    assert ("Note added to Anki. Could not save its scene link.", "warn") in toasts
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(5)
+def test_anki_add_acknowledged_after_close_keeps_its_original_link(monkeypatch, make_session):
+    from util import FakeIPC, await_ready
+
+    from saitenka.app.features.mining import mined_store, mining_operation
+
+    finished = threading.Event()
+    run = mining_operation.run_operation
+
+    def observe_worker(request, cancelled):
+        try:
+            return run(request, cancelled)
+        finally:
+            if request.stage is mining_operation.OperationStage.COMMIT:
+                finished.set()
+
+    monkeypatch.setattr(mining_operation, "run_operation", observe_worker)
+    ipc, anki = FakeIPC(), _HeldAddAnki()
+    ipc.props.update({"path": "/old.mkv", "sub-start": 1, "sub-end": 2, "time-pos": 1})
+    reader = make_session(
+        ipc,
+        services=SessionServices(
+            anki=anki, mining=MineConfig(card_format={"Word": "{expression}"})
+        ),
+    )
+    reader.graph.cue.set_subtitle("本を読む")
+    reader.graph.playback.install_seed(dict(ipc.props))
+    token = next(
+        t for t in reader.graph.subtitle_presentation.cue.current.tokens if t.surface == "読む"
+    )
+    try:
+        reader.graph.mining.mine_token(token)
+        await_ready(anki.entered.is_set, "Anki add not started", pump=reader.pump)
+        reader.close()
+    finally:
+        anki.release.set()
+    assert finished.wait(2)
+    with mined_store.MinedCardStore() as store:
+        link = store.by_note_id(1)
+        assert link is not None
+        assert (link.video_path, link.cue_start, link.cue_end) == ("/old.mkv", 1, 2)
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(5)
+def test_bulk_mine_keeps_prior_link_after_unexpected_add_failure(make_session):
+    from util import FakeIPC
+
+    from saitenka.app.features.mining import mined_store
+
+    class FailedSecondAdd(_FakeAnki):
+        def add_note(self, note):
+            if self.added:
+                raise RuntimeError("unexpected failure during second add")
+            return super().add_note(note)
+
+    ipc, anki = FakeIPC(), FailedSecondAdd()
+    ipc.props.update({"path": "/old.mkv", "sub-start": 1, "sub-end": 2, "time-pos": 1})
+    reader = make_session(
+        ipc,
+        services=SessionServices(
+            anki=anki, mining=MineConfig(card_format={"Word": "{expression}"})
+        ),
+    )
+    reader.graph.cue.set_subtitle("本を読む")
+    reader.graph.playback.install_seed(dict(ipc.props))
+
+    reader.graph.mining.bulk_mine()
+    _await_mining(reader)
+
+    assert anki.added[0]["fields"]["Word"] in reader.graph.mining.index_snapshot()
+    with mined_store.MinedCardStore() as store:
+        link = store.by_note_id(1)
+        assert link is not None
+        assert (link.video_path, link.cue_start, link.cue_end) == ("/old.mkv", 1, 2)
 
 
 @pytest.mark.integration
@@ -897,6 +1028,8 @@ def test_select_bulk_targets_dedupes_skips_known_and_caps():
 @pytest.mark.integration
 @pytest.mark.timeout(5)
 def test_bulk_mine_counts_and_toasts(monkeypatch, make_session):
+    from dataclasses import replace
+
     from util import FakeIPC
 
     from saitenka.app.features.mining import mine_intents
@@ -905,6 +1038,12 @@ def test_bulk_mine_counts_and_toasts(monkeypatch, make_session):
     anki = _FakeAnki()
     r = make_session(ipc, services=SessionServices(anki=anki, mining=MineConfig()))
     r.graph.cue.set_subtitle("本を読む")
+    observation = r.graph.tooltip.observation
+    monkeypatch.setattr(
+        r.graph.tooltip,
+        "observation",
+        lambda: replace(observation(), dictionary_revision="stale-popup"),
+    )
     monkeypatch.setattr(miner, "capture_media", lambda _p, _base, _video, **_k: ("", ""))
     toasts = []
     monkeypatch.setattr(
@@ -921,22 +1060,40 @@ def test_bulk_mine_counts_and_toasts(monkeypatch, make_session):
     assert "mined 2 · 0 dup" in toasts
 
 
-def test_bulk_mine_persists_commits_before_a_later_add_fails(monkeypatch, make_session):
+@pytest.mark.parametrize(
+    ("check", "add", "message"),
+    [
+        (b'{"result":[true]}', b'{"error":"unknown deck","result":null}', "unknown deck"),
+        (b"{", None, "invalid response for canAddNotes"),
+        (b'{"result":null}', None, "invalid response for canAddNotes"),
+        (b'{"result":[true]}', b"\xff", "Check Anki before retrying"),
+        pytest.param(
+            b'{"result":[true]}',
+            b'{"result":' + b"1" * 10000 + b"}",
+            "Check Anki before retrying",
+            id="oversized-integer",
+        ),
+        (b'{"result":[true]}', b'{"result":9223372036854775808}', "Check Anki before retrying"),
+    ],
+)
+def test_bulk_mine_persists_commits_before_a_later_add_fails(
+    monkeypatch, make_session, check, add, message
+):
+    import io
+    import urllib.request
     from dataclasses import replace
 
     from util import FakeIPC
 
-    from saitenka.app.anki import AnkiError
+    from saitenka.app import anki as api
 
-    class PartialAnki(_FakeAnki):
-        def add_note(self, note):
-            if self.added:
-                raise AnkiError("connection lost")
-            return super().add_note(note)
+    replies = iter([b'{"result":[true]}', b'{"result":1}', check, add])
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_a, **_kw: io.BytesIO(next(replies)))
 
     ipc = FakeIPC()
     ipc.props["path"] = "/x/Show - 01.mkv"
-    anki = PartialAnki()
+    anki = _FakeAnki()
     r = make_session(ipc, services=SessionServices(anki=anki, mining=MineConfig()))
     r.graph.cue.set_subtitle("本を読む")
     transaction = _ports(r)
@@ -944,11 +1101,14 @@ def test_bulk_mine_persists_commits_before_a_later_add_fails(monkeypatch, make_s
     assert plan is not None and len(plan.items) >= 2
     committed = []
     toasts = []
+    monkeypatch.setattr(api, "resolve_anki", lambda: ("http://localhost:8765", None))
     transaction = replace(
         transaction,
+        anki=api.Anki(),
         apply=replace(
             transaction.apply,
             commit_mined=lambda note_id, _card, _video: committed.append(note_id),
+            record_link=lambda *_args: False,
             toast=lambda text, kind="ok": toasts.append((text, kind)),
         ),
     )
@@ -965,10 +1125,14 @@ def test_bulk_mine_persists_commits_before_a_later_add_fails(monkeypatch, make_s
     miner.commit_bulk(transaction, plan, prepared)
 
     assert committed == [1]
-    assert toasts == [("bulk failed: connection lost", "err")]
+    [(text, kind)] = toasts
+    assert kind == "err" and text.startswith("mined 1 · bulk failed:") and message in text
+    assert "Could not save 1 scene link(s)." in text
+    assert ("Check Anki" in text) == ("Check Anki" in message)
 
 
-def test_mine_link_mines_the_selected_stacked_entry(monkeypatch, tmp_path, make_session):
+@pytest.mark.parametrize("replaced", [False, True])
+def test_mine_link_mines_the_selected_stacked_entry(monkeypatch, tmp_path, make_session, replaced):
     """The per-entry ⊕ arrives as a 'mine:<i>' LinkBox; _mine_link mines cards_for(tok)[i] — clicking
     the しりぞく block (index 1) mines that reading/gloss, not the default のく."""
     import dicthelp
@@ -989,6 +1153,16 @@ def test_mine_link_mines_the_selected_stacked_entry(monkeypatch, tmp_path, make_
     anki = _FakeAnki()
     r = make_session(ipc, services=SessionServices(anki=anki, mining=MineConfig(), dictionaries=ds))
     r.graph.cue.set_subtitle("退いた")
+    revision = ds.revision
+    if replaced:
+        replacement = dicthelp.term_zip(
+            tmp_path / "replacement.zip",
+            "Multi",
+            [["退く", "のく", ["to step aside"]], ["退く", "ひく", ["to pull back"]]],
+        )
+        dicthelp.load_dict(replacement)
+    toasts = []
+    monkeypatch.setattr(r.graph.notifications, "show", lambda text, *_args: toasts.append(text))
     monkeypatch.setattr(miner, "capture_media", lambda _p, _base, _video, **_k: ("", ""))
     monkeypatch.setattr(PreviewController, "present_mined", _discard_preview)
     tok = Token(surface="退いた", lemma="退く", reading="のいた", pos="動詞", start=0, end=3)
@@ -998,9 +1172,14 @@ def test_mine_link_mines_the_selected_stacked_entry(monkeypatch, tmp_path, make_
         r.graph.mining.mine_token,
         LinkBox("mine:1", 0, 0, 10, 10),
         tok,
+        dictionary_revision=revision,
     )
     _await_mining(r)
     assert handled
+    if replaced:
+        assert not anki.added
+        assert "Dictionary changed. Look up the word again before mining." in toasts
+        return
     f = anki.added[0]["fields"]
     assert (f["Expression"], f["ExpressionReading"]) == ("退く", "しりぞく")
     assert f["Glossary"] == "<ol><li>to retreat</li></ol>"
@@ -1254,6 +1433,52 @@ def test_media_capture_freezes_delay_before_later_playback_changes(
     assert captured == [(max(0.0, 10.0 + delay), 12.0 + delay)]
 
 
+@pytest.mark.integration
+@pytest.mark.timeout(5)
+@pytest.mark.parametrize("missing", ["sub-start", "sub-end", "source-change", "file-loaded"])
+def test_incomplete_cue_keeps_the_word_without_inventing_a_scene(
+    monkeypatch, make_session, missing
+):
+    from pathlib import Path
+
+    from util import FakeIPC
+
+    ipc, anki = FakeIPC(), _FakeAnki()
+    ipc.props.update({"path": "/Old.mkv", "time-pos": 91.0, "sub-start": 90.0, "sub-end": 92.0})
+    config = MineConfig(
+        card_format={"Word": "{expression}", "Info": "{misc}", "Audio": "{sentence-audio}"}
+    )
+    reader = make_session(ipc, services=SessionServices(anki=anki, mining=config))
+    graph = reader.graph
+    notices = []
+    monkeypatch.setattr(PreviewController, "present_mined", _discard_preview)
+    monkeypatch.setattr(graph.notifications, "show", lambda text, *_args: notices.append(text))
+    graph.playback.install_seed(dict(ipc.props))
+    if missing in {"source-change", "file-loaded"}:
+        graph.episode_watch.install_reslot_hook(
+            lambda _path: graph.reslot.rebind_episode(), initial=Path("/Old.mkv")
+        )
+        ipc.props.update({"path": "/New.mkv", "time-pos": None, "sub-start": None, "sub-end": None})
+        if missing == "file-loaded":
+            graph.episode_watch.file_loaded()
+        else:
+            graph.playback.observe("path", "/New.mkv")
+    else:
+        graph.playback.observe(missing, None)
+        graph.playback.observe("time-pos", None)
+    graph.playback.observe("sub-text", "本を読む")
+    reader.pump()
+
+    graph.mining.mine_index(0)
+    _await_mining(reader)
+
+    fields = anki.added[0]["fields"]
+    assert fields["Word"] == "本"
+    assert fields["Info"] == ("New" if missing in {"source-change", "file-loaded"} else "Old")
+    assert graph.mining.store.by_note_id(1).media_start is None
+    assert any("timing unavailable" in message for message in notices)
+
+
 @pytest.mark.parametrize("delay", [-2.0, 0.0, 2.0])
 @pytest.mark.integration
 @pytest.mark.timeout(5)
@@ -1448,7 +1673,7 @@ def test_unavailable_audio_never_substitutes_another_track(
     picture, audio = miner.capture_media(_ports(reader), "unavailable", "/video.mkv")
 
     assert (picture, audio, commands) == ("", "", [])
-    assert toasts == [(f"{reason} — image only", "warn")] if required else toasts == []
+    assert toasts == ([(reason, "warn")] if required else [])
 
 
 class _RetainedAnki(_FakeAnki):
@@ -1507,7 +1732,7 @@ class _RetainedAnki(_FakeAnki):
         self.after_update()
 
 
-def _merge_session(make_session, monkeypatch, *, adapter="kiku"):
+def _merge_session(make_session, monkeypatch, *, adapter="kiku", playhead=11.0):
     from pathlib import Path
 
     from saitenka_card import CardData
@@ -1517,7 +1742,7 @@ def _merge_session(make_session, monkeypatch, *, adapter="kiku"):
     ipc.props.update(
         {
             "path": "/Show - 01.mkv",
-            "time-pos": 11.0,
+            "time-pos": playhead,
             "sub-start": 10.0,
             "sub-end": 12.0,
             "sub-delay": 2.0,
@@ -1562,12 +1787,15 @@ def _click_merge(reader):
 
 @pytest.mark.integration
 @pytest.mark.timeout(5)
-def test_manual_merge_uses_admitted_scene_and_preserves_retained_cards(monkeypatch, make_session):
+@pytest.mark.parametrize(("playhead", "expected"), [(11.0, "11.0"), (None, "12.0")])
+def test_manual_merge_uses_admitted_scene_and_preserves_retained_cards(
+    monkeypatch, make_session, playhead, expected
+):
     import copy
 
     from saitenka_card.merge import scene_ids
 
-    reader, ipc, anki, commands = _merge_session(make_session, monkeypatch)
+    reader, ipc, anki, commands = _merge_session(make_session, monkeypatch, playhead=playhead)
     before_cards = copy.deepcopy(anki.cards)
     original_link = reader.graph.mining.store.record(
         note_id=42,
@@ -1597,7 +1825,7 @@ def test_manual_merge_uses_admitted_scene_and_preserves_retained_cards(monkeypat
     assert "以前[いぜん]の文[ぶん]" in anki.fields["SentenceFurigana"]
     assert "本を<b>読む</b>" in anki.fields["SentenceFurigana"]
     assert anki.fields["SentenceTranslation"].endswith("></span>")
-    assert commands[0][commands[0].index("-ss") + 1] == "11.0"
+    assert commands[0][commands[0].index("-ss") + 1] == expected
     assert commands[1][commands[1].index("-map") + 1] == "0:3"
     assert commands[1][commands[1].index("-ss") + 1] == "11.500"
     assert reader.graph.preview.state.content is before_preview
@@ -1784,3 +2012,71 @@ def test_replacing_duplicate_preview_does_not_reuse_its_merge_offer(monkeypatch,
     assert reader.graph.preview.panel.merge_rect is None
     assert anki.updates == []
     assert commands == []
+
+
+def test_mining_keeps_selected_rank_and_pitch_across_capture(monkeypatch, tmp_path, make_session):
+    import dicthelp
+    from util import FakeIPC
+
+    def metadata(rank, position):
+        freq = dicthelp.meta_zip(tmp_path / "f.zip", "F", "freq", [["猫", rank]])
+        pitch = dicthelp.meta_zip(
+            tmp_path / "p.zip",
+            "P",
+            "pitch",
+            [["猫", {"reading": "ねこ", "pitches": [{"position": position}]}]],
+        )
+        return [freq], [pitch]
+
+    terms = dicthelp.term_zip(tmp_path / "d.zip", "D", [["猫", "ねこ", ["cat"]]])
+    ds = dicthelp.load_set([terms], *metadata(1, 0))
+    anki = _FakeAnki()
+    cfg = MineConfig(card_format={"Rank": "{frequency-rank}", "Pitch": "{pitch-accent-positions}"})
+    reader = make_session(
+        FakeIPC(), services=SessionServices(anki=anki, mining=cfg, dictionaries=ds)
+    )
+    tok = tokenize("猫")[0]
+
+    def capture(*_args, **_kwargs):
+        dicthelp.load_set([], *metadata(9, 1))
+        return "", ""
+
+    monkeypatch.setattr(miner, "capture_media", capture)
+    miner.mine_token(_ports(reader), tok)
+    assert anki.added[0]["fields"]["Rank"] == "1"
+    assert anki.added[0]["fields"]["Pitch"] == "0"
+    assert ds.frequency_field(tok)[1] == "9"
+    assert ds.pitch_field(tok)[1] == "1"
+
+
+def test_mining_stale_visible_dictionary_requests_a_fresh_lookup(tmp_path, make_session):
+    from dataclasses import replace
+
+    import dicthelp
+    from util import FakeIPC
+
+    path = tmp_path / "d.zip"
+    ds = dicthelp.load_set([dicthelp.term_zip(path, "D", [["猫", "ねこ", ["cat"]]])])
+    anki = _FakeAnki()
+    cfg = MineConfig(card_format={"Expression": "{expression}"})
+    reader = make_session(
+        FakeIPC(), services=SessionServices(anki=anki, mining=cfg, dictionaries=ds)
+    )
+    graph = reader.graph
+    graph.screen.osd = (1920, 1080)
+    graph.playback.observe("sub-text", "猫")
+    graph.cue.settle()
+    tok = graph.subtitle_presentation.cue.current.tokens[0]
+    graph.tooltip.select(0)
+    graph.tooltip.panel_for(tok, graph.tooltip.inflected_surface(0), mined=False)
+    graph.tooltip.show_tooltip(0)
+    assert graph.tooltip.observation().reading == "ねこ"
+    dicthelp.load_dict(dicthelp.term_zip(path, "D", [["猫", "ねこ", ["kitty"]]]))
+    warnings = []
+    p = _ports(reader)
+    miner.mine_token(
+        replace(p, apply=replace(p.apply, toast=lambda msg, kind: warnings.append((msg, kind)))),
+        tok,
+    )
+    assert warnings == [("Dictionary changed. Look up the word again before mining.", "warn")]
+    assert not anki.added

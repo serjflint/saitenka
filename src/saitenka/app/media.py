@@ -8,8 +8,10 @@ OSD saitenka. Audio is cut from the source file over the current subtitle's time
 from __future__ import annotations
 
 import math
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -315,10 +317,31 @@ def play_audio(path: str | Path) -> subprocess.Popen | None:
     if the player couldn't launch."""
     try:
         return subprocess.Popen(
-            _play_cmd(path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            _play_cmd(path),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=os.name == "posix",
         )
     except OSError:
         return None
+
+
+def stop_audio(proc: subprocess.Popen | None) -> None:
+    """Stop the private player group without scanning the process table on the UI thread."""
+    if proc is None or proc.poll() is not None:
+        return
+    if os.name == "posix":
+        try:
+            if os.getsid(proc.pid) == proc.pid:
+                os.killpg(proc.pid, signal.SIGKILL)
+                return
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass
+    from saitenka.app.procutil import kill_process_tree
+
+    kill_process_tree(proc, timeout=0)
 
 
 def _speak_cmd(text: str, voice: str = "Kyoko") -> list[str]:

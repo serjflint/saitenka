@@ -476,6 +476,25 @@ def test_clicking_a_mine_row_seeks_to_its_cue_offline(tmp_path, monkeypatch, del
     assert ("set_property", "time-pos", 10.0 + delay) in ipc.commands  # seeks even with Anki down
 
 
+def test_untimed_mine_row_does_not_seek_to_the_first_cue(tmp_path, monkeypatch):
+    from saitenka.app.features.mining import mined_store
+
+    video = tmp_path / "Show - 03.mkv"
+    monkeypatch.setattr(mined_store, "_DB_PATH_OVERRIDE", tmp_path / "mined.sqlite")
+    reader, ipc = _reader(cue_count=1, props={"path": str(video)})
+    reader.graph.mining.store.record(
+        note_id=111, video_path=str(video), cue_start=0, cue_end=0, expression="本", reading="ほん"
+    )
+    view = reader.graph.sidebar.view()
+    (row,) = sidebar._mine_rows(view)
+    sidebar_coordination.open_mined(
+        view, reader.graph.interaction.sidebar_actions(), reader.graph.preview_commands, 111
+    )
+
+    assert not any(cmd[:2] == ("set_property", "time-pos") for cmd in ipc.commands)
+    assert not row.active and not row.timestamp
+
+
 def test_clicking_a_mine_row_opens_the_card_preview_when_anki_is_up(tmp_path, monkeypatch):
     from saitenka.app.features.mining import mined_store
 

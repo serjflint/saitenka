@@ -6,7 +6,8 @@ The only prior link from a mined card back to its scene lived inside the Anki no
 already agrees on (:func:`saitenka.app.continuity.episode_identity`) and the cue span, so the sidebar Mine
 tab can list an episode's mined cards without Anki and round-trip a preview to the exact line.
 
-Mirrors :class:`saitenka.app.backlog.BacklogStore`: one SQLite connection owned by the SessionController thread.
+Each instance owns one SQLite connection. The mining worker uses a separate instance for writes
+that can finish after the session closes.
 """
 
 from __future__ import annotations
@@ -48,7 +49,10 @@ class MinedCard:
     subtitle_delay: float | None = None
 
     @property
-    def media_start(self) -> float:
+    def media_start(self) -> float | None:
+        # Untimed cards have always used (0, 0) in the non-null cue columns.
+        if self.cue_end <= self.cue_start:
+            return None
         return (
             self.cue_start
             if self.subtitle_delay is None
@@ -56,12 +60,14 @@ class MinedCard:
         )
 
     @property
-    def media_end(self) -> float:
+    def media_end(self) -> float | None:
+        if self.cue_end <= self.cue_start:
+            return None
         return self.cue_end + (self.subtitle_delay or 0.0)
 
 
 class MinedCardStore:
-    """One SQLite connection owned by the SessionController thread; a card per mined note."""
+    """A card per mined note, through one connection owned by the calling thread."""
 
     def __init__(self, path: str | Path | None = None, *, clock: Callable[[], float] = time.time):
         self.path = Path(path or db_path())
@@ -94,10 +100,12 @@ class MinedCardStore:
             PRAGMA user_version = 1;
             """
         )
-        columns = {row[1] for row in self._con.execute("PRAGMA table_info(mined_card)")}
-        if "subtitle_delay" not in columns:
-            self._con.execute("ALTER TABLE mined_card ADD COLUMN subtitle_delay REAL")
-        self._con.commit()
+        with self._con:
+            # The reader and the mining worker can open an older database concurrently.
+            self._con.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in self._con.execute("PRAGMA table_info(mined_card)")}
+            if "subtitle_delay" not in columns:
+                self._con.execute("ALTER TABLE mined_card ADD COLUMN subtitle_delay REAL")
 
     def close(self) -> None:
         self._con.close()

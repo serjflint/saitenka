@@ -39,9 +39,12 @@ def _prepare_merge(
         p.apply.toast("scene already attached", "ok")
         return None
     _unchanged(current, offer)
-    still = source_screenshot(
-        str(p.encounter.media_path), p.encounter.playhead, p.scratch / f"{base}.jpg"
-    )
+    at = p.encounter.playhead
+    if at is None:
+        if p.encounter.span is None:
+            raise ValueError("scene timing unavailable")
+        at = p.encounter.span.start
+    still = source_screenshot(str(p.encounter.media_path), at, p.scratch / f"{base}.jpg")
     capture = miner.PreparedCapture(
         base,
         p.encounter.span,
@@ -63,7 +66,7 @@ def _prepare_merge(
         "SentenceFurigana": sentence,
         "SentenceAudio": f"[sound:{audio}]",
         "Picture": f'<img src="{picture}">',
-        "MiscInfo": html.escape(miner.provenance(p.encounter.playhead, p.encounter.media_path))
+        "MiscInfo": html.escape(miner.provenance(at, p.encounter.media_path))
         + f"<!--saitenka-encounter:{offer.identity}-->",
     }
     updated = merge_scene(dict(offer.fields), scene, offer.note_id, offer.group_id)

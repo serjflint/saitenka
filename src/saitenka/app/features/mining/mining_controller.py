@@ -15,7 +15,13 @@ from typing import TYPE_CHECKING
 
 from saitenka.app.anki import AnkiError
 from saitenka.app.capabilities import CapabilityProbe
-from saitenka.app.features.mining import mined_seed, miner, mining_operation, preview_access
+from saitenka.app.features.mining import (
+    mined_seed,
+    mined_store,
+    miner,
+    mining_operation,
+    preview_access,
+)
 from saitenka.app.features.mining.merge_offer import MergeOffer
 from saitenka.app.features.mining.mined_set import MinedSet
 from saitenka.app.features.mining.scratch import ScratchArtifacts
@@ -34,33 +40,7 @@ if TYPE_CHECKING:
     from saitenka.app.config import MiningOptions
     from saitenka.app.features.mining.mined_store import MinedCardStore
     from saitenka.app.lifecycle_timers import LifecycleTimers
-    from saitenka.app.media import Timespan
     from saitenka.runtime.jobs import JobSubmitter
-
-
-def _commit_mined_action(
-    *,
-    span: Timespan | None,
-    deck: str,
-    record_link: Callable[..., None],
-    record_mined: Callable[[int], None],
-    mark: Callable[[str], None],
-) -> Callable[[int, CardData, object], None]:
-    def commit(note_id: int, card: CardData, video: object) -> None:
-        if isinstance(note_id, int) and video:
-            record_link(
-                note_id,
-                str(video),
-                span.start if span else 0.0,
-                span.end if span else 0.0,
-                card.expression,
-                card.reading,
-                deck,
-            )
-        record_mined(1)
-        mark(card.expression)
-
-    return commit
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,8 +294,6 @@ class MiningController:
 
     @property
     def store_exists(self) -> bool:
-        from saitenka.app.features.mining import mined_store
-
         return self._mined_store is not None or mined_store.db_path().exists()
 
     @property
@@ -489,12 +467,18 @@ class MiningController:
             animated=animated,
         )
 
-    def mine_token(self, token: Token, *, card=None) -> None:
+    def mine_token(
+        self, token: Token, *, card=None, dictionary_revision: str | None = None
+    ) -> None:
         from saitenka import otel_metrics
 
         with otel_metrics.traced("anki_mine", source="nested"):
             context = self._operation()
             if context is not None:
+                context = replace(
+                    context,
+                    encounter=replace(context.encounter, dictionary_revision=dictionary_revision),
+                )
                 self._dispatch_operation(
                     context, mining_operation.OperationKind.WORD, token=token, card=card
                 )
@@ -536,7 +520,13 @@ class MiningController:
     def bulk_mine(self, encounter: miner.MiningEncounter | None = None) -> None:
         context = self._operation(encounter)
         if context is not None:
-            self._dispatch_operation(context, mining_operation.OperationKind.BULK)
+            snapshot = replace(
+                context.encounter,
+                dictionary_revision=getattr(context.encounter.dict_set, "revision", ""),
+            )
+            self._dispatch_operation(
+                replace(context, encounter=snapshot), mining_operation.OperationKind.BULK
+            )
 
     @property
     def operation_pending(self) -> bool:
@@ -676,26 +666,31 @@ class MiningController:
         animated: bool | None,
     ) -> None:
         stage = self._completion_stage(completion, identity)
-        if stage is None:
-            if request.journal is not None:
-                mining_operation.apply_outcome(
-                    mining_operation.MiningOutcome(request.journal.drain()), external
-                )
-            return
+        assert request.journal is not None
+        actions = request.journal.drain()
         if self._lifecycle.stopped() or completion.outcome is EffectOutcome.CANCELLED:
             self._finish_operation(identity)
             return
-        outcome = completion.result
-        if completion.outcome is not EffectOutcome.SUCCEEDED or not isinstance(
-            outcome, mining_operation.MiningOutcome
-        ):
+        outcome = (
+            completion.result
+            if completion.outcome is EffectOutcome.SUCCEEDED
+            and isinstance(completion.result, mining_operation.MiningOutcome)
+            else None
+        )
+        if outcome is None:
+            actions = tuple(action for action in actions if action.name == "commit_mined")
+        mining_operation.apply_outcome(mining_operation.MiningOutcome(actions), external)
+        if stage is None:
+            return
+        if outcome is None:
             self._finish_operation(identity)
             external.toast("mine failed unexpectedly", "err")
             return
-        if request.journal is not None:
-            outcome = replace(outcome, actions=request.journal.drain())
-        mining_operation.apply_outcome(outcome, external)
-        if stage is mining_operation.OperationStage.COMMIT or outcome.plan is None:
+        if (
+            stage is mining_operation.OperationStage.COMMIT
+            or outcome.plan is None
+            or request.cancelled.is_set()
+        ):
             self._finish_operation(identity)
             return
         commit = mining_operation.MiningOperationRequest(
@@ -779,6 +774,8 @@ class MiningController:
                 self.record_mined_expression(expression)
                 external.mark_mined(expression)
 
+        store_path = mined_store.db_path()
+
         def record_link(
             note_id: int,
             video_path: str,
@@ -787,12 +784,15 @@ class MiningController:
             expression: str,
             reading: str,
             deck: str,
-        ) -> None:
+        ) -> bool:
             from saitenka import otel_metrics
 
             try:
-                with otel_metrics.traced("mined_store_write"):
-                    self.store.record(
+                with (
+                    otel_metrics.traced("mined_store_write"),
+                    mined_store.MinedCardStore(store_path) as store,
+                ):
+                    store.record(
                         note_id=note_id,
                         video_path=video_path,
                         cue_start=cue_start,
@@ -803,7 +803,12 @@ class MiningController:
                         subtitle_delay=encounter.subtitle_delay,
                     )
             except (OSError, sqlite3.Error, ValueError):
-                return
+                return False
+            return True
+
+        def commit_mined(_note_id: int, card: CardData, _video: object) -> None:
+            external.record_mined(1)
+            mark(card.expression)
 
         apply = miner.MiningApply(
             current_call(external.toast),
@@ -817,13 +822,7 @@ class MiningController:
             current_call(external.preview_mined),
             external.record_mined,
             record_link,
-            _commit_mined_action(
-                span=encounter.authored_span or encounter.span,
-                deck=target.config.deck,
-                record_link=record_link,
-                record_mined=external.record_mined,
-                mark=mark,
-            ),
+            commit_mined,
             current_call(lambda offer: self._remember_merge_offer(target, offer)),
             current_call(external.merge_finished),
         )
@@ -859,6 +858,9 @@ class MiningController:
         )
 
     def _retire_target_lifecycle(self) -> None:
+        self._operation_generation += 1
+        if self._operation_cancelled is not None:
+            self._operation_cancelled.set()
         self._lifecycle.cancel_retry()
         self._mined_seed.restart()
         if self._anki_probe is not None:

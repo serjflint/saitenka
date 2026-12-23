@@ -31,7 +31,10 @@ def open_mined(
     card = view.mined().by_note_id(note_id)
     if card is None:
         return
-    actions.seek("sidebar-seek-mined", card.media_start)
+    destination = None
+    if card.media_start is not None:
+        actions.seek("sidebar-seek-mined", card.media_start)
+        destination = PreviewDestination(card.cue_start, card.cue_end, preview.playback.cue.text)
     if view.can_mine:
         preview.preview.present_existing(
             preview.ports,
@@ -41,5 +44,5 @@ def open_mined(
             MinedPreviewCard(card.expression, card.reading),
             "exists",
             enabled=True,
-            destination=PreviewDestination(card.cue_start, card.cue_end, preview.playback.cue.text),
+            destination=destination,
         )
