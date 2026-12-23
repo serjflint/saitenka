@@ -128,24 +128,6 @@ def _empty_source() -> LookupSource:
     return Translator(EmptyDictionaryStore())
 
 
-def _occurrence_based(db: DictionaryDb, freq_rows: Sequence[DictRow]) -> frozenset[str]:
-    """Which of ``freq_rows`` store a per-corpus dense rank, from the mode the importer persisted.
-
-    Asked of the package rather than read out of the ``meta`` table here: the key's spelling is the
-    importer's business, and this module holding a copy of it is how the two-readers shape starts.
-    """
-    from saitenka_dict import DictionaryDatabase
-
-    wanted = {row.title for row in freq_rows}
-    if not wanted:
-        return frozenset()
-    return frozenset(
-        info.title
-        for info in DictionaryDatabase(db.path).list_dictionaries()
-        if info.title in wanted and dict(info.metadata).get("frequency_mode") == "occurrence-based"
-    )
-
-
 @dataclass
 class DictionarySet:
     dicts: list[Dictionary]
@@ -160,39 +142,57 @@ class DictionarySet:
     # Yomitan's ``jp`` default keeps every existing JP path byte-identical.
     language: str = "jp"
     source: LookupSource = field(default_factory=_empty_source)
-    _adapter: DictionarySourceAdapter | None = field(
+    _db: DictionaryDb | None = field(default=None, repr=False, compare=False)
+    _adapter: tuple[str, DictionarySourceAdapter] | None = field(
         default=None, init=False, repr=False, compare=False
     )
 
-    def _source_view(self) -> DictionarySourceAdapter:
-        if self._adapter is None:
-            from saitenka.app.source_adapter import DictionarySourceAdapter, SourceAdapterOptions
+    @property
+    def revision(self) -> str:
+        """Committed identity, including replacements still in the WAL."""
+        return (self._db.meta_get("dictionary_revision") or "") if self._db else ""
 
-            dictionaries = tuple(
-                dict.fromkeys(
-                    (
-                        *(dictionary.title for dictionary in self.dicts),
-                        *self.freq_titles,
-                        *self.pitch_titles,
-                    )
+    def _source_view(self) -> DictionarySourceAdapter:
+        revision = self.revision
+        cached = self._adapter
+        if cached is not None and cached[0] == revision:
+            return cached[1]
+        adapter = self._build_view()
+        self._adapter = revision, adapter
+        return adapter
+
+    def _build_view(self) -> DictionarySourceAdapter:
+        from saitenka_dict import DictionaryDatabase
+
+        from saitenka.app.source_adapter import DictionarySourceAdapter, SourceAdapterOptions
+
+        occurrence_based = self.occurrence_based
+        if self._db and self.freq_titles:
+            occurrence_based = DictionaryDatabase.occurrence_titles(self._db.connection())
+        dictionaries = tuple(
+            dict.fromkeys(
+                (
+                    *(dictionary.title for dictionary in self.dicts),
+                    *self.freq_titles,
+                    *self.pitch_titles,
                 )
             )
-            self._adapter = DictionarySourceAdapter(
-                self.source,
-                SourceAdapterOptions(
-                    dictionaries=dictionaries,
-                    sequence_dictionaries=tuple(
-                        dictionary.title
-                        for dictionary in self.dicts
-                        if _looks_like_jmdict(dictionary.title)
-                    ),
-                    occurrence_based=self.occurrence_based,
-                    language=self.language,
-                    deinflected_forms=self._deinflected_candidates,
-                    inflection_chain=self._source_inflection_chain,
+        )
+        return DictionarySourceAdapter(
+            self.source,
+            SourceAdapterOptions(
+                dictionaries=dictionaries,
+                sequence_dictionaries=tuple(
+                    dictionary.title
+                    for dictionary in self.dicts
+                    if _looks_like_jmdict(dictionary.title)
                 ),
-            )
-        return self._adapter
+                occurrence_based=occurrence_based,
+                language=self.language,
+                deinflected_forms=self._deinflected_candidates,
+                inflection_chain=self._source_inflection_chain,
+            ),
+        )
 
     def _source_inflection_chain(self, surface: str, targets: tuple[str, ...]) -> list[str]:
         try:
@@ -230,16 +230,17 @@ class DictionarySet:
                     otel_metrics.dict_cache_evictions.add(1)
 
         return cls(
+            _db=db,
             dicts=[Dictionary(db, r) for r in dict_rows],
             freq_titles=[r.title for r in freq_rows],
             pitch_titles=[r.title for r in pitch_rows],
-            occurrence_based=_occurrence_based(db, freq_rows),
             language=language,
             source=Translator(
                 SqliteDictionaryStore(
                     db.path,
                     entry_cache_max=db._opts.entry_cache_max,
                     cache_observer=_CacheObserver(),
+                    read_connection=db.connection,
                 )
             ),
         )

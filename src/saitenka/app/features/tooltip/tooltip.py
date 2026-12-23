@@ -80,12 +80,22 @@ def update_hover(ports: TipPorts, actions: HoverActions, inputs: HoverInputs) ->
     word *inside* the tooltip opens a nested scan popup."""
     tip = ports.tip
     with timed("hover_hit_test"):
+        previous_mouse = tip.last_mouse
+        failed = tip.failed_metadata
         # Sampled, not every tick: this runs at poll cadence (~40Hz).
         tip.hit_test_tick = (tip.hit_test_tick + 1) % _HIT_TEST_SAMPLE_EVERY
         if tip.hit_test_tick == 0:
-            update_hover_instrumented(ports, actions, inputs)
+            word = update_hover_instrumented(ports, actions, inputs)
         else:
-            update_hover_impl(ports, actions, inputs)
+            word = update_hover_impl(ports, actions, inputs)
+        if (
+            failed is not None
+            and failed is tip.failed_metadata
+            and word >= 0
+            and word == inputs.hover()
+            and tip.last_mouse != previous_mouse
+        ):
+            actions.show_word(word)
 
 
 def _hover_targets(mx: float, my: float, *, inside: bool, tip_rect, nest_rect, hit):
@@ -240,14 +250,15 @@ def _read_mouse(ports: TipPorts, actions: HoverActions, inputs: HoverInputs):
     return mx, my, inside
 
 
-def update_hover_impl(ports: TipPorts, actions: HoverActions, inputs: HoverInputs) -> None:
+def update_hover_impl(ports: TipPorts, actions: HoverActions, inputs: HoverInputs) -> int:
     mx, my, inside = _read_mouse(ports, actions, inputs)
     obs, (over_word, _tip, _nest) = observe_hover(ports, inputs, mx, my, inside=inside)
     actions.reveal_annotation(over_word >= 0)
     route_hover(ports, actions, events.HoverObserved(obs))
+    return over_word
 
 
-def update_hover_instrumented(ports: TipPorts, actions: HoverActions, inputs: HoverInputs) -> None:
+def update_hover_instrumented(ports: TipPorts, actions: HoverActions, inputs: HoverInputs) -> int:
     """Sampled split between pure target lookup and transition/tooltip work."""
     mx, my, inside = _read_mouse(ports, actions, inputs)
     with otel_metrics.traced("hover_target_lookup") as lookup:
@@ -270,6 +281,7 @@ def update_hover_instrumented(ports: TipPorts, actions: HoverActions, inputs: Ho
         route_hover(ports, actions, events.HoverObserved(obs))
         transition.set("changed", previous != inputs.hover())
         transition.set("cue_state", inputs.cue_state())
+    return over_word
 
 
 def resolve_hover(ports: TipPorts, lookup: WordLookup, inputs: HoverInputs, index: int) -> None:
@@ -317,6 +329,7 @@ def hover_key(ports: TipPorts, lookup: WordLookup, index: int) -> HoverMetadataK
         lookup.cue_identity,
         index,
         ports.tip.view.job_id,
+        getattr(lookup.dict_set, "revision", ""),
     )
 
 
@@ -325,16 +338,19 @@ def _request_hover_metadata(
 ) -> None:
     from saitenka.app.features.tooltip.hover_metadata import HoverMetadataRequest
 
-    lookup.submit(
+    key = hover_key(ports, lookup, index)
+    if not lookup.submit(
         HoverMetadataRequest(
-            hover_key(ports, lookup, index),
+            key,
             lookup.tokenizer.name,
             tuple(inputs.tokens),
             lookup.dict_set,
             lookup.mined.snapshot(),
             lookup.boundaries,
         )
-    )
+    ):
+        ports.tip.failed_metadata = key
+        ports.tip.jobs.finish("tooltip", "failed")
 
 
 def apply_hover_metadata(
@@ -347,12 +363,14 @@ def apply_hover_metadata(
 ) -> None:
     key = result.key
     current = hover_key(ports, lookup, inputs.hover())
+    if result.error:
+        if current.same_target(key):
+            ports.tip.failed_metadata = key
+            ports.tip.jobs.finish("tooltip", "failed")
+        return
     if current != key:
         if current.same_target(key):
             _request_hover_metadata(ports, lookup, inputs, key.index)
-        return
-    if result.error:
-        ports.tip.jobs.finish("tooltip", "failed")
         return
     ports.word_store.dispatch(
         events.HoverWordResolved(
@@ -404,8 +422,12 @@ def set_hover(
     if index < 0:
         msg = f"set_hover({index}): nothing-hovered is retire_hover, not a negative index"
         raise ValueError(msg)
-    if index == inputs.hover():
+    failed = ports.tip.failed_metadata
+    if index == inputs.hover() and (
+        failed is None or not hover_key(ports, lookup, index).same_target(failed)
+    ):
         return
+    ports.tip.failed_metadata = None
     show.select(index)
     ports.tip.view.job_id = ports.tip.jobs.begin("tooltip")
     ports.tip.view.job_kind = "tooltip"
@@ -670,11 +692,11 @@ def _click_tip(
     return True
 
 
-def on_click(ports: TipPorts, panel: PanelPorts, click: ClickPorts, inputs: HoverInputs) -> None:
+def on_click(
+    ports: TipPorts, panel: PanelPorts, click: ClickPorts, inputs: HoverInputs, x: float, y: float
+) -> None:
     # Left-click drives buttons only — the card preview's ✕/screenshot/▶, and each popup's ⊕/🔊.
     # Clicking an empty area does NOTHING: audio must not fire on a stray body click.
-    mp = click.cursor() or {}
-    x, y = mp.get("x", -1), mp.get("y", -1)
     in_tip = ports.tip.view.rect is not None and in_rect(ports.tip.view.rect, x, y)
     if click.click_preview(x, y):
         captured = "preview"
@@ -687,10 +709,9 @@ def on_click(ports: TipPorts, panel: PanelPorts, click: ClickPorts, inputs: Hove
     # Diagnostic: correlate a click with whether it landed on the tip rect and the pause lease, so the
     # report shows if a click while paused misses _tip_rect (mouse-pos↔OSD mismatch) or tears the tip down.
     log.debug(
-        "click at (%.0f,%.0f) hover=%s in_tip=%s captured=%s tip_rect=%s hover_paused=%s mpv_pause=%s",
+        "click at (%.0f,%.0f) in_tip=%s captured=%s tip_rect=%s hover_paused=%s mpv_pause=%s",
         x,
         y,
-        bool(mp.get("hover")),
         in_tip,
         captured,
         ports.tip.view.rect,
@@ -990,7 +1011,12 @@ def apply_engaged_nav(ports: TipPorts, result: tooltip_engaged.NavigateReady) ->
 
 
 def _apply_engaged_base(
-    ports: TipPorts, panel: PanelPorts, inputs: HoverInputs, show: ShowActions, _key: tuple
+    ports: TipPorts,
+    panel: PanelPorts,
+    lookup: WordLookup,
+    inputs: HoverInputs,
+    show: ShowActions,
+    key: tuple,
 ) -> None:
     """Re-enter the current hover after a composed cold-miss head (generation already checked)."""
     if ports.tip.view.state is not None:
@@ -998,12 +1024,20 @@ def _apply_engaged_base(
     i = inputs.hover()
     if not (0 <= i < len(inputs.tokens)):
         return  # not hovering a word anymore
+    if PanelKey(*key).dictionary_revision != getattr(lookup.dict_set, "revision", ""):
+        if lookup.deferred:
+            _request_hover_metadata(ports, lookup, inputs, i)
+            return
+        resolve_hover(ports, lookup, inputs, i)
+        show.draw_cue()
     # Capability state is part of PanelKey and may publish while the worker is composing.  Re-entering
     # the regular path on a mismatch queues the current key instead of stranding the accepted hover.
     show_tooltip(ports, panel, inputs, show, i)
 
 
-def _apply_engaged_nested(ports: TipPorts, tail: str, inputs: HoverInputs) -> None:
+def _apply_engaged_nested(
+    ports: TipPorts, panel_ports: PanelPorts, lookup: WordLookup, tail: str, inputs: HoverInputs
+) -> None:
     """Show the nested scan popup for a composed cold-miss head, iff the cursor still rests on the same
     inner word — re-run the scan hit-test at the current mouse and match its tail. This re-derives a fresh
     anchor (the inner cell may have scrolled) and re-opens through the (now-warm, worker-composed) panel:
@@ -1015,6 +1049,11 @@ def _apply_engaged_nested(ports: TipPorts, tail: str, inputs: HoverInputs) -> No
         return  # cursor left the inner word — never flash a stale nested popup
     ports.tip.nest.subtitle = sb.subtitle
     key, token = ports.tip.nest.key, ports.tip.nest.token
+    if isinstance(key, PanelKey) and key.dictionary_revision != getattr(
+        lookup.dict_set, "revision", ""
+    ):
+        nested_popup.show_nested(ports, panel_ports, lookup, sb)
+        return
     panel = None if key is None else ports.tip.panel_cache.get(key)
     if panel is None or token is None:
         return
@@ -1037,14 +1076,16 @@ def apply_engaged_hover(
     inputs: HoverInputs,
     show: ShowActions,
     result: tooltip_engaged.HoverReady,
+    *,
+    lookup: WordLookup,
 ) -> None:
     popup = ports.tip.nest if result.nested else ports.tip.view
     if popup.job_id != result.job_id:
         return
     if result.nested:
-        _apply_engaged_nested(ports, result.tail, inputs)
+        _apply_engaged_nested(ports, panel, lookup, result.tail, inputs)
     else:
-        _apply_engaged_base(ports, panel, inputs, show, result.key)
+        _apply_engaged_base(ports, panel, lookup, inputs, show, result.key)
 
 
 def _capture_tip_view(ports: TipPorts) -> tuple:
@@ -1126,7 +1167,11 @@ def navigate_tip(ports: TipPorts, panel: PanelPorts, query: str) -> None:
     if panel.style.dict_set is None:
         return
     if ports.tip.view.state is not None:
-        request = tooltip_engaged.NavigateRequest(query, id(ports.tip.view.state))
+        request = tooltip_engaged.NavigateRequest(
+            query,
+            id(ports.tip.view.state),
+            dictionary_revision=getattr(panel.style.dict_set, "revision", ""),
+        )
         if ports.request_engaged_tooltip(request):
             return
     st = _navigated_panel(panel.style, query)

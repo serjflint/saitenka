@@ -81,18 +81,13 @@ def test_optional_sources_degrade_and_configured_sources_report_distributions():
     assert dict(sourced.frequency_distribution or ())["Band 3"] == 1
 
 
-def test_cache_key_tracks_subtitle_and_vocabulary_snapshots():
+def test_cache_key_tracks_subtitle_content():
     first = CueIndex([Cue(0, 1, "本を読む。")])
     changed_track = CueIndex([Cue(0, 1, "本を見る。")])
-    known = Scorer(known=KnownWords.from_set(["本"]))
-    changed_known = Scorer(known=KnownWords.from_set(["本", "読む"]))
-
     equivalent = CueIndex([Cue(0, 1, "本を読む。")])
-    same_known = Scorer(known=KnownWords.from_set(["本"]))
 
-    assert analysis_key(first, known) == analysis_key(equivalent, same_known)
-    assert analysis_key(first, known) != analysis_key(changed_track, known)
-    assert analysis_key(first, known) != analysis_key(first, changed_known)
+    assert analysis_key(first) == analysis_key(equivalent)
+    assert analysis_key(first) != analysis_key(changed_track)
 
 
 def test_episode_n_plus_two_excludes_proper_nouns():

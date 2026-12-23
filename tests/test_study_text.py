@@ -185,7 +185,7 @@ def test_profile_rules_qualify_token_and_analysis_caches():
     cache.put(raw, (), cue, rules=RULES, generation=generation)
     assert cache.get(raw, (), RULES) is None
     index = CueIndex([Cue(0, 1, raw)])
-    assert analysis_key(index, None, RULES) != analysis_key(index, None)
+    assert analysis_key(index, RULES) != analysis_key(index)
 
 
 @pytest.mark.timeout(5)

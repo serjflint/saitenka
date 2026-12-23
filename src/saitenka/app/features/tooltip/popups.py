@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from saitenka_tokenize.japanese import Token
     from saitenka_tokenize.registry import Tokenizer
 
+    from saitenka.app.features.tooltip.hover_metadata import HoverMetadataKey
     from saitenka.app.features.tooltip.prefetch import TipScale
     from saitenka.app.hover_store import HoverStore
     from saitenka.app.interaction.presentation import InteractionSurfaces
@@ -577,6 +578,7 @@ class TooltipState:
             OverlayId.NESTED
         )  # nested scan popup (hover a word inside the tooltip)
         self.last_mouse = (-1.0, -1.0)  # latest cursor pos — routes the wheel to the popup under it
+        self.failed_metadata: HoverMetadataKey | None = None
         #: Samples the OTel hit-test histogram every `_HIT_TEST_SAMPLE_EVERY` poll ticks. Feature
         #: -private: nothing outside the hover path has ever read it.
         self.hit_test_tick = 0

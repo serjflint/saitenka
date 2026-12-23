@@ -9,6 +9,8 @@ logs.
 
 ### Fixed
 
+- Reimporting a loaded dictionary refreshes subsequent lookups, including tooltip images.
+  Moving within a word retries a failed hover lookup.
 - Uninstall now requires confirmation or an explicit `--yes`. It removes recognized Saitenka
   files and reports leftovers, including older unmarked data and unrecognized mpv launchers.
 

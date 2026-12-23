@@ -120,6 +120,7 @@ class TooltipObservation:
     reading: str
     kanji_index: int
     metadata: HoverMetadataView
+    dictionary_revision: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -605,7 +606,7 @@ class TooltipController:
         view = self._session().observe()
         navigation = view.navigation
         cue = view.cue
-        mined = frozenset(view.mined)
+        mined = view.mined.snapshot()
         tokens = list(cue.tokens)
         return prefetch.PrefetchPorts(
             enabled=bool(self._preparation.config.enabled and view.dictionary is not None),
@@ -627,6 +628,7 @@ class TooltipController:
             ),
             is_mined=lambda token: tooltip_panel.is_mined(token, mined),
             study_rules=view.study_rules,
+            terms_exist=getattr(view.dictionary, "terms_exist", None),
         )
 
     @property
@@ -868,6 +870,9 @@ class TooltipController:
         """Capture the Tooltip-owned facts safe for cross-feature decisions."""
         word = self._word_store.current
         return TooltipObservation(
+            dictionary_revision=getattr(
+                self._state.nest.key or self._state.view.key, "dictionary_revision", None
+            ),
             selected=self._selected,
             pause_enabled=self._pause_enabled,
             navigation_depth=len(self._nav_store.current.back),
@@ -903,8 +908,8 @@ class TooltipController:
         )
 
     @staticmethod
-    def _surface_click(target: ClickTarget, _x: float, _y: float) -> bool:
-        tooltip.on_click(target.tip, target.panel, target.click, target.hover)
+    def _surface_click(target: ClickTarget, x: float, y: float) -> bool:
+        tooltip.on_click(target.tip, target.panel, target.click, target.hover, x, y)
         return True
 
     @staticmethod
@@ -1189,6 +1194,12 @@ class TooltipController:
         if not succeeded:
             self._fallback_engaged(request, apply)
             return
+        if isinstance(
+            request, tooltip_engaged.NavigateRequest
+        ) and request.dictionary_revision != getattr(apply.panel.style.dict_set, "revision", ""):
+            if request.origin == id(self._state.view.state):
+                tooltip.navigate_tip(apply.ports, apply.panel, request.query)
+            return
         self._apply_engaged(result, apply)
 
     def _fallback_engaged(
@@ -1214,7 +1225,9 @@ class TooltipController:
     @staticmethod
     def _apply_engaged(result, apply: TooltipApply) -> None:
         if isinstance(result, tooltip_engaged.HoverReady):
-            tooltip.apply_engaged_hover(apply.ports, apply.panel, apply.hover, apply.show, result)
+            tooltip.apply_engaged_hover(
+                apply.ports, apply.panel, apply.hover, apply.show, result, lookup=apply.lookup
+            )
         elif isinstance(result, tooltip_engaged.NavigateReady):
             tooltip.apply_engaged_nav(apply.ports, result)
         elif isinstance(result, tooltip_engaged.OpenReady):

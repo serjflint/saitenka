@@ -83,6 +83,7 @@ def show_nested(ports: TipPorts, panel: PanelPorts, lookup: WordLookup, sb) -> N
                     lookup.mined.generation,
                     id(ports.tip.view.state),
                     sb.text,
+                    getattr(lookup.dict_set, "revision", ""),
                 ),
                 lookup.tokenizer.name,
                 lookup.dict_set,
@@ -124,13 +125,6 @@ def show_nested(ports: TipPorts, panel: PanelPorts, lookup: WordLookup, sb) -> N
 
 
 def apply_nested_metadata(ports: TipPorts, panel: PanelPorts, lookup: WordLookup, result) -> None:
-    """Drops a stale result without re-asking, unlike the hover path's `same_target`.
-
-    Deliberate, not an oversight left behind: a nested popup only opens with a tooltip already up,
-    so `engaged` is already true and the prefetch epoch does not flip underneath it — the
-    self-invalidation that made the hover path re-ask cannot arise here. If a nested popup is ever
-    seen going missing, this is the first line to suspect.
-    """
     key = result.key
     if (
         result.error
@@ -145,6 +139,9 @@ def apply_nested_metadata(ports: TipPorts, panel: PanelPorts, lookup: WordLookup
         ports.tip, ports.scale.raster, *ports.tip.last_mouse, subtitle=lookup.subtitle
     )
     if sb is None or sb.text != key.tail:
+        return
+    if key.dictionary_revision != getattr(lookup.dict_set, "revision", ""):
+        show_nested(ports, panel, lookup, sb)
         return
     sx, sy = ports.tip.view.xy
     anchor = Anchor(sx + sb.x, sy + (sb.y - ports.tip.view.scroll), sb.h)
@@ -306,14 +303,15 @@ def _engaged_open_panel(
     cap = panel.cap
     cached = partial(_cached_rows_panel, ports.tip, style, cap)
     key: tuple  # a ("kanji"/"search", …) tuple or a PanelKey (a NamedTuple) — both are tuples
+    revision = getattr(ds, "revision", "")
     if source == "kanji":
         entry = ds.kanji_for(query, stroke_order=style.kanji_stroke_order)
         if entry is None:
             return None
-        key = ("kanji", query, style.width)
+        key = ("kanji", query, style.width, revision)
         return cached(key, entry, getattr(entry, "reading", "")), key, None, query, False
     if source == "search":
-        key = ("search", query, style.width)
+        key = ("search", query, style.width, revision)
         return cached(key, ds.search(query), ""), key, None, query, False
     # link → the WHOLE query as one exact term (never tokenize a link target); minable inner word
     tok = style.tokenizer.query_token(query)

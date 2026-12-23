@@ -23,7 +23,7 @@ from saitenka_dict.models import (
 from saitenka_dict.store import CacheObserver, TermRecord, TermSearch
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
 _TERM_QUERY_LEGACY = (
     "SELECT d.id, d.title, d.import_order, e.id, e.term, e.reading, e.glossary, "
@@ -209,7 +209,10 @@ def _close_all(connections: list[sqlite3.Connection]) -> None:
 
 
 class SqliteDictionaryStore:
-    """Read-only adapter for Saitenka's schema-1 consolidated dictionary database."""
+    """Read-only adapter for Saitenka's schema-1 consolidated dictionary database.
+
+    An injected read_connection supplies a connection for the calling thread and owns its lifetime.
+    """
 
     def __init__(
         self,
@@ -217,8 +220,10 @@ class SqliteDictionaryStore:
         *,
         entry_cache_max: int = 256,
         cache_observer: CacheObserver | None = None,
+        read_connection: Callable[[], sqlite3.Connection] | None = None,
     ):
         self.path = Path(path)
+        self._read_connection = read_connection
         self._local = threading.local()
         # `threading.local` can only reach the calling thread's connection, so a store that is simply
         # dropped hands every OTHER thread's to the interpreter, which finalises them on an arbitrary
@@ -235,6 +240,8 @@ class SqliteDictionaryStore:
         self._enriched: bool | None = None
 
     def _conn(self) -> sqlite3.Connection:
+        if self._read_connection is not None:
+            return self._read_connection()
         connection = getattr(self._local, "connection", None)
         if connection is None:
             uri = f"file:{self.path.resolve()}?mode=ro"

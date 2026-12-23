@@ -104,6 +104,32 @@ def _rasterize_svg(resvg_py, name: str, data: bytes) -> bytes | None:
     return png
 
 
+def _can_display(glossary: object, image_bytes: Callable[[str], bytes]) -> bool:
+    from saitenka.app.dictionary_surface import glossary_to_nodes
+    from saitenka.model import Span
+    from saitenka.render.flow import ChipBox, ImgBox
+    from saitenka.render.ruby import RubyBox
+    from saitenka.render.sc_adapter import collect_img_paths, inline_flow
+
+    if isinstance(glossary, str):
+        return bool(glossary.strip())
+    if not isinstance(glossary, list):
+        return False
+    try:
+        nodes = glossary_to_nodes(glossary)
+        media = {path: image_bytes(path) for path in set(collect_img_paths(nodes))}
+        for item in inline_flow(nodes, media=media):
+            if isinstance(item, (Span, ChipBox)) and item.text.strip():
+                return True
+            if isinstance(item, ImgBox) and item.sprite is not None:
+                return True
+            if isinstance(item, RubyBox) and any(span.text.strip() for span in item.base):
+                return True
+    except (AttributeError, TypeError, ValueError, OverflowError, RecursionError):
+        return False
+    return False
+
+
 def _svg_rasterizer() -> Callable[[str, bytes], bytes | None] | None:
     """The rasterizer handed to an import, or ``None`` when the optional ``images`` extra is absent —
     in which case a default install imports byte-identically to before and the renderer keeps drawing ▢."""
@@ -201,7 +227,6 @@ class DictionaryDb:
         self._reads = ThreadLocalConnections(
             self, functools.partial(_open_read, self.path, self._opts)
         )
-        self._media_present: bool | None = None  # cached once: is the media table non-empty? (#283)
 
     # --- lifecycle ----------------------------------------------------------------------------
 
@@ -254,6 +279,7 @@ class DictionaryDb:
             on_progress=_bank_progress(on_bank),
             rasterize_svg=(rasterizer := _svg_rasterizer()),
             media=rasterizer is not None,
+            can_display=_can_display,
             persist_seq=self._opts.persist_seq,
         )
         info = DictionaryDatabase(self.path).import_dictionary(request)
@@ -265,10 +291,9 @@ class DictionaryDb:
         thread) so the render/prefetch thread never touches SQLite. Empty when the extra never populated
         the table (default install) or none of the paths resolved → renderer falls back to ▢.
 
-        Reuses the per-thread read-only ``_conn()`` (no per-call connect), and on a default install the
-        cached emptiness check makes this a no-op after the first lookup — so the no-extra path stays free."""
+        An open session can gain its first image on reimport."""
         wanted = list(dict.fromkeys(paths))
-        if not wanted or not self._has_media():
+        if not wanted:
             return {}
         qs = ",".join("?" * len(wanted))
         cur = self.connection().execute(
@@ -276,14 +301,6 @@ class DictionaryDb:
             (dict_id, *wanted),
         )
         return dict(cur.fetchall())
-
-    def _has_media(self) -> bool:
-        """Whether the media table holds any row — cached for the session. On a default install it stays
-        empty, so this short-circuits ``media_for`` to zero per-lookup queries."""
-        if self._media_present is None:
-            row = self.connection().execute("SELECT EXISTS(SELECT 1 FROM media)").fetchone()
-            self._media_present = bool(row[0])
-        return self._media_present
 
     # --- queries -------------------------------------------------------------------------------
 

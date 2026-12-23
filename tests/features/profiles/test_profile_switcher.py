@@ -162,7 +162,7 @@ def test_profile_switch_replaces_warm_study_tokens_sentence_and_analysis_identit
     graph.playback.observe("sub-text", raw)
     graph.cue.settle()
     before = graph.annotation.token_generation
-    old_key = analysis_key(index, None, first.study_rules)
+    old_key = analysis_key(index, first.study_rules)
 
     reader.command(app_bindings.PROFILE_CYCLE_MSG)
 
@@ -172,7 +172,7 @@ def test_profile_switch_replaces_warm_study_tokens_sentence_and_analysis_identit
     assert ("太郎" in {token.surface for token in cue.tokens}) is not filtered
     assert graph.playback.cue.text == raw
     assert graph.annotation.token_generation > before
-    assert analysis_key(index, None, target.study_rules) != old_key
+    assert analysis_key(index, target.study_rules) != old_key
     encounter = MiningEncounterSource(
         graph.ipc,
         graph.subtitle_presentation.cue,

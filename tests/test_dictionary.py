@@ -613,3 +613,25 @@ def test_the_decoded_entry_cache_survives_concurrent_prefetch_workers(tmp_path):
     assert not errors, f"entry cache raced: {errors[:3]!r}"
     # Exactly the cap: `<=` would also pass a store that cached nothing at all.
     assert ds.decoded_entry_count() == 8
+
+
+def test_open_dictionary_reloads_same_title_after_reimport(tmp_path):
+    path = tmp_path / "d.zip"
+    ds = dicthelp.load_set([dicthelp.term_zip(path, "D", [["猫", "ねこ", ["cat"]]])])
+    tok = Token("猫", "猫", "ねこ", "名詞", 0, 1)
+    assert ds.card_for(tok).glosses == ("cat",)
+    dicthelp.load_dict(dicthelp.term_zip(path, "D", [["犬", "いぬ", ["dog"]]]))
+    dog = Token("犬", "犬", "いぬ", "名詞", 0, 1)
+    assert ds.card_for(dog).glosses == ("dog",)
+
+
+def test_replacement_does_not_blend_occurrences_as_ranks(tmp_path):
+    path = tmp_path / "r.zip"
+    ds = dicthelp.load_set(freq_zips=[dicthelp.meta_zip(path, "R", "freq", [["本命", 400]])])
+    assert ds.rareness_rank(_TOKEN) == 400
+    dicthelp.load_set(
+        freq_zips=[
+            dicthelp.meta_zip(path, "R", "freq", [["本命", 400]], frequency_mode="occurrence-based")
+        ]
+    )
+    assert ds.rareness_rank(_TOKEN) is None

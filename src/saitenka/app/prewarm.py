@@ -172,18 +172,14 @@ class _HeadlessTooltipPreparation:
     def precompose_head(
         self,
         panel,
-        token,
-        inflected,
+        key,
         *,
-        mined: bool,
         protected: bool = False,
     ) -> None:
         self.cache.precompose_head(
             self.inputs,
             panel,
-            token,
-            inflected,
-            mined=mined,
+            key,
             cap=self.scale.cap,
             protected=protected,
         )
@@ -301,9 +297,8 @@ class _PrewarmJob:
             self._render_atlas(preparation, tok, term)
             return
         assert self.cache is not None  # non-atlas_only always has a render cache
-        already = self.cache.has(
-            self.sig, content_key(preparation.panel_key(tok, term, mined=False))
-        )
+        key = preparation.panel_key(tok, term, mined=False)
+        already = self.cache.has(self.sig, content_key(key))
         if already and not self.fill_atlas:
             with self._lock:
                 self.skipped += 1
@@ -315,7 +310,7 @@ class _PrewarmJob:
                 # Render CACHE: only NON-TRIVIAL (≥ gate) not-yet-stored heads — the big cache stays
                 # capped to the pathological/non-trivial tail. protected=True → live write-back of a rarer
                 # word can never evict this prewarmed popular head (the capped-cache anti-thrash).
-                preparation.precompose_head(st, tok, term, mined=False, protected=True)
+                preparation.precompose_head(st, key, protected=True)
             elif self.fill_atlas:
                 # ATLAS: raster EVERY other word (trivial, or already in the render cache) so its glyphs
                 # land in the per-glyph mask atlas — full population coverage — without a render-cache row.

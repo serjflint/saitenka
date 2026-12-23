@@ -27,6 +27,7 @@ class HoverMetadataKey:
     cue_identity: object
     index: int
     job_id: int | None = None
+    dictionary_revision: str = ""
 
     def same_target(self, other: HoverMetadataKey) -> bool:
         """Same hover, epochs set aside — the differences worth re-requesting for.
@@ -80,6 +81,7 @@ class NestedMetadataKey:
     mined_generation: int
     tooltip_origin: int
     tail: str
+    dictionary_revision: str = ""
 
 
 @dataclass(frozen=True, slots=True)

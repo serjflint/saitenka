@@ -17,16 +17,15 @@ class MinedSet:
     membership actually moved; there is no setter for the generation, because a caller that can
     report a change can report one that did not happen.
 
-    Locked because it replaced a plain `set`, whose `frozenset(...)` copy took an internally
-    protected C-level path. Reading it through this class does not, so under free threading a copy
-    taken while another thread mines would see the set resize under the iterator. Every writer is on
-    the event thread today; the lock is what keeps that from being a precondition of correctness.
+    Tooltip readers share one immutable snapshot per generation. The lock keeps publication
+    and invalidation ordered under free threading.
     """
 
-    __slots__ = ("_expressions", "_generation", "_lock")
+    __slots__ = ("_expressions", "_generation", "_lock", "_snapshot")
 
     def __init__(self, expressions: Iterable[str] = ()) -> None:
         self._expressions: set[str] = set(expressions)
+        self._snapshot: frozenset[str] | None = None
         self._generation = 0
         self._lock = threading.Lock()
 
@@ -42,9 +41,14 @@ class MinedSet:
         """Record many. True when at least one was new."""
         with self._lock:
             before = len(self._expressions)
-            self._expressions.update(expressions)
-            changed = len(self._expressions) != before
-            self._generation += int(changed)
+            try:
+                self._expressions.update(expressions)
+            finally:
+                # An iterable can fail after yielding new expressions.
+                changed = len(self._expressions) != before
+                if changed:
+                    self._generation += 1
+                    self._snapshot = None
             return changed
 
     def replace(self, expressions: Iterable[str]) -> bool:
@@ -57,13 +61,15 @@ class MinedSet:
             replacement = set(expressions)
             changed = replacement != self._expressions
             self._expressions = replacement
+            self._snapshot = None
             self._generation += 1
             return changed
 
     def snapshot(self) -> frozenset[str]:
-        """Membership as a value, copied under the lock — what a reader should hold, not the set."""
         with self._lock:
-            return frozenset(self._expressions)
+            if self._snapshot is None:
+                self._snapshot = frozenset(self._expressions)
+            return self._snapshot
 
     def __contains__(self, expression: object) -> bool:
         return expression in self._expressions

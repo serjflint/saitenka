@@ -10,7 +10,6 @@ from saitenka_tokenize.languages import MAIN_LANG
 
 from saitenka.app.features.analysis.analysis_rows import analysis_rows
 from saitenka.app.features.analysis.episode_analysis import (
-    AnalysisKey,
     EpisodeAnalysis,
     analysis_key,
     analyze_cues,
@@ -85,11 +84,11 @@ class _AnalysisState:
     open: bool = False
     status: str = "Analyzing…"
     current: EpisodeAnalysis | None = None
-    cache: dict[AnalysisKey, EpisodeAnalysis] = field(default_factory=dict)
+    cache: dict[str, EpisodeAnalysis] = field(default_factory=dict)
     generation: int = 0
-    active_key: AnalysisKey | None = None
-    inflight: set[tuple[int, AnalysisKey]] = field(default_factory=set)
-    pending: tuple[int, AnalysisKey, AnalysisRequest] | None = None
+    active_key: str | None = None
+    inflight: set[tuple[int, str]] = field(default_factory=set)
+    pending: tuple[int, str, AnalysisRequest] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,7 +229,7 @@ class AnalysisController:
             state.current = None
             state.status = "Analyzing…"
             return
-        key = analysis_key(inputs.index, inputs.scorer, inputs.study_rules)
+        key = analysis_key(inputs.index, inputs.study_rules)
         cached = state.cache.get(key)
         if cached is not None:
             state.current = cached
@@ -286,7 +285,7 @@ class AnalysisController:
             isinstance(identity, tuple)
             and len(identity) == 2
             and isinstance(identity[0], int)
-            and isinstance(identity[1], AnalysisKey)
+            and isinstance(identity[1], str)
         ):
             return
         generation, key = identity
@@ -294,10 +293,10 @@ class AnalysisController:
         result = completion.result if completion.outcome is EffectOutcome.SUCCEEDED else None
         if not isinstance(result, EpisodeAnalysis):
             result = None
-        if result is not None:
-            state.cache[key] = result
         changed = False
         if generation == state.generation and key == state.active_key:
+            if result is not None:
+                state.cache[key] = result
             state.active_key = None
             state.pending = None
             state.current = result
