@@ -21,9 +21,8 @@ from PIL import Image
 from saitenka_card import strip_field_html
 
 from saitenka.app.features.preview.card_preview import PreviewData, render_card_preview
-from saitenka.app.media import audio_duration, play_audio
+from saitenka.app.media import audio_duration, play_audio, stop_audio
 from saitenka.app.overlay_ids import OverlayId
-from saitenka.app.procutil import kill_process_tree
 from saitenka.model import Theme, in_rect
 from saitenka.runtime import events
 
@@ -167,7 +166,7 @@ def _stop_preview_audio(preview: PreviewPanel) -> None:
     """Kill the ▶ clip's player if one is running (afplay / mpv --no-video / ffplay) — the fire-and-
     forget Popen outlives the panel otherwise, so a dismiss left the clip playing (#251). Idempotent."""
     proc, preview.audio_proc = preview.audio_proc, None
-    kill_process_tree(proc, timeout=0)
+    stop_audio(proc)
 
 
 def show_preview(ports: PreviewPorts, pv: PreviewData, audio_path) -> None:

@@ -70,10 +70,11 @@ class MiningEncounter:
     dict_set: DictionarySet | None
     ipc: object
     media_path: object
-    playhead: float
+    playhead: float | None
     span: Timespan | None
     sentence_html: str
     hovered_terms: tuple
+    dictionary_revision: str | None = None
     connection_epoch: int | None = None
     authored_span: Timespan | None = None
     subtitle_delay: float = 0.0
@@ -84,7 +85,7 @@ class MiningEncounter:
 
 @dataclass(frozen=True, slots=True)
 class MiningApply:
-    """Owner-thread effects whose state remains outside mining."""
+    """Durable link and owner-thread effects whose state remains outside mining."""
 
     toast: Callable[..., object]
     reset_capture: Callable[[], None]
@@ -96,7 +97,7 @@ class MiningApply:
     preview_existing: Callable[..., None]
     preview_mined: Callable[..., None]
     record_mined: Callable[[int], None]
-    record_link: Callable[..., None]
+    record_link: Callable[..., bool | None]
     commit_mined: Callable[..., None]
     offer_merge: Callable[..., None] = lambda *_args: None
     merge_finished: Callable[[], None] = lambda: None
@@ -119,18 +120,14 @@ class MiningTransaction:
 class TokenMinePlan:
     token: Token
     card: CardData
+    frequency: tuple[str, str]
+    pitch: tuple[str, str]
     force: bool
 
 
 @dataclass(frozen=True, slots=True)
-class BulkMineItem:
-    token: Token
-    card: CardData
-
-
-@dataclass(frozen=True, slots=True)
 class BulkMinePlan:
-    items: tuple[BulkMineItem, ...]
+    items: tuple[TokenMinePlan, ...]
     duplicates: int
 
 
@@ -196,13 +193,17 @@ def _select_bulk_targets(cue: MineCue) -> list[int]:
 
 
 # --- provenance / tags --------------------------------------------------------------------------
-def provenance(playhead: float, video) -> str:
+def provenance(playhead: float | None, video) -> str:
     """Structured MiscInfo — clean anime · episode · timestamp (parseable, not the filename)."""
     title, ep = source_meta(video)
-    t = int(playhead)
     src = title or (Path(video).name if video else "mpv")
+    if ep is not None:
+        src = f"{src} · ep{ep:02d}"
+    if playhead is None:
+        return src
+    t = int(playhead)
     stamp = f"{t // 60:02d}:{t % 60:02d}"
-    return f"{src} · ep{ep:02d} · {stamp}" if ep is not None else f"{src} · {stamp}"
+    return f"{src} · {stamp}"
 
 
 def mine_tags(video) -> list[str]:
@@ -241,7 +242,7 @@ def card_for_token(dict_set, tok):
     return card_for(tok)
 
 
-def _markers_for(p: MiningTransaction, tok, card, content: CardContent, *, video, tags):
+def _markers_for(p: MiningTransaction, plan: TokenMinePlan, content: CardContent, *, video, tags):
     """The ``{marker} -> value`` map for the ``[mine.card_format]`` path, or ``None`` when it isn't
     configured (so ``build_note`` takes the plain ``[mine.fields]`` route and skips this work).
     Shares the ``CardContent`` the note is built from — same sentence/media/freq, no re-derivation."""
@@ -252,10 +253,10 @@ def _markers_for(p: MiningTransaction, tok, card, content: CardContent, *, video
     from saitenka.app.lookup import POS_EN
 
     title, _ep = source_meta(video)
-    pitch_html, pitch_positions = pitch(p.encounter.dict_set, tok)
+    pitch_html, pitch_positions = plan.pitch
     return build_markers(
         MarkerContext(
-            card=card,
+            card=plan.card,
             sentence_html=content.sentence_html,
             picture=content.picture,
             audio=content.audio,
@@ -263,7 +264,7 @@ def _markers_for(p: MiningTransaction, tok, card, content: CardContent, *, video
             doc_title=title,
             freq_html=content.freq_html,
             freq_rank=content.freq_sort,
-            pos_en=POS_EN.get(tok.pos, tok.pos or "word"),
+            pos_en=POS_EN.get(plan.token.pos, plan.token.pos or "word"),
             tags=tags,
             pitch_html=pitch_html,
             pitch_positions=pitch_positions,
@@ -342,7 +343,7 @@ def capture_media(
     prepared = prepared or prepare_capture(p, base, animated=animated)
     pic, pic_err = _capture_image(p, video, prepared)
     audio, audio_err = _capture_audio(p, prepared.base, prepared.span, enabled=prepared.needs.audio)
-    _warn_capture_failure(p, pic_err, audio_err)
+    _warn_capture_failure(p, pic_err, audio_err, picture=pic)
     return pic, audio
 
 
@@ -389,8 +390,10 @@ def _capture_audio(
     p: MiningTransaction, base: str, span, *, enabled: bool = True
 ) -> tuple[str, Exception | None]:
     """The cue audio clip (→ ``preview.last_audio``). Returns (media_name, error-or-None)."""
-    if not enabled or span is None:
+    if not enabled:
         return "", None
+    if span is None:
+        return "", AudioSelectionError("subtitle timing unavailable")
     source = p.encounter.audio_source
     if source is None:
         return "", AudioSelectionError(p.encounter.audio_error or "audio selection unavailable")
@@ -418,7 +421,7 @@ def _capture_audio(
         return "", e
 
 
-def _warn_capture_failure(p: MiningTransaction, pic_err, audio_err) -> None:
+def _warn_capture_failure(p: MiningTransaction, pic_err, audio_err, *, picture: str) -> None:
     from saitenka import otel_metrics
 
     outcome = (
@@ -431,19 +434,19 @@ def _warn_capture_failure(p: MiningTransaction, pic_err, audio_err) -> None:
     with otel_metrics.traced("mining_media_result", outcome=outcome) as span:
         span.set("picture_error", type(pic_err).__name__ if pic_err else "")
         span.set("audio_error", type(audio_err).__name__ if audio_err else "")
-    message = _capture_failure_message(pic_err, audio_err)
+    message = _capture_failure_message(pic_err, audio_err, picture=picture)
     if message is not None:
         p.apply.toast(*message)
 
 
-def _capture_failure_message(pic_err, audio_err) -> tuple[str, str] | None:
+def _capture_failure_message(pic_err, audio_err, *, picture: str) -> tuple[str, str] | None:
     audio_reason = _audio_failure_reason(audio_err)
     if pic_err and audio_err:
         return f"media capture failed (no image; {audio_reason})", "warn"
     if pic_err:
         return "screenshot failed — audio only", "warn"
     if audio_err:
-        return f"{audio_reason} — image only", "warn"
+        return (f"{audio_reason} — image only" if picture else audio_reason), "warn"
     return None
 
 
@@ -478,9 +481,22 @@ def _attach_word_audio(p: MiningTransaction, note: dict, card) -> None:
         log.debug("word-audio attach failed", exc_info=True)
 
 
-def _persist_mined(p: MiningTransaction, note_id: int, card, video) -> None:
-    """Publish one committed note's durable owner-thread effects."""
+def _persist_mined(p: MiningTransaction, note_id: int, card, video) -> bool:
+    """Record the acknowledged scene before publishing session effects."""
+    linked: bool | None = True
+    if isinstance(note_id, int) and video:
+        span = p.encounter.authored_span or p.encounter.span
+        linked = p.apply.record_link(
+            note_id,
+            str(video),
+            span.start if span else 0.0,
+            span.end if span else 0.0,
+            card.expression,
+            card.reading,
+            p.mine_cfg.deck,
+        )
     p.apply.commit_mined(note_id, card, video)
+    return linked is not False
 
 
 def mine_current(p: MiningTransaction) -> None:
@@ -524,14 +540,32 @@ def mine_token(
     commit_token(p, plan, prepared)
 
 
+def _plan_card(p: MiningTransaction, tok, card, *, force: bool = False) -> TokenMinePlan:
+    dictionaries = p.encounter.dict_set
+    freq = frequency(dictionaries, tok)
+    accents = pitch(dictionaries, tok) if p.mine_cfg.card_format else ("", "")
+    return TokenMinePlan(tok, card, freq, accents, force)
+
+
+def _selection_changed(p: MiningTransaction) -> bool:
+    revision = p.encounter.dictionary_revision
+    if revision is None or revision == getattr(p.encounter.dict_set, "revision", ""):
+        return False
+    p.apply.toast("Dictionary changed. Look up the word again before mining.", "warn")
+    return True
+
+
 def preflight_token(
     p: MiningTransaction, tok, *, force: bool = False, card=None
 ) -> TokenMinePlan | None:
     """Resolve and deduplicate a token before any media capture."""
-    if p.cancelled():
+    if p.cancelled() or _selection_changed(p):
         return None
     try:
         card = card if card is not None else card_for_token(p.encounter.dict_set, tok)
+        plan = _plan_card(p, tok, card, force=force)
+        if _selection_changed(p):
+            return None
         existing = dedupe(p.anki, p.mine_cfg, card.expression)
         if p.cancelled():
             return None
@@ -545,7 +579,7 @@ def preflight_token(
             p.apply.remember_duplicate(tok)
             p.apply.preview_existing(existing[0], card, "exists")
             return None
-        return TokenMinePlan(tok, card, force)
+        return plan
     except AnkiError as error:
         p.apply.toast(f"mine failed: {error}", "err")
     except Exception as error:
@@ -564,7 +598,7 @@ def commit_token(p: MiningTransaction, plan: TokenMinePlan, prepared: PreparedCa
         pic, audio = capture_media(p, prepared.base, video, prepared=prepared)
         if p.cancelled():
             return
-        freq = frequency(p.encounter.dict_set, tok)
+        freq = plan.frequency
         sentence_html = bold_word(p.encounter.sentence_html, tok.surface)
         misc, tags = provenance(p.encounter.playhead, video), mine_tags(video)
         content = CardContent(
@@ -575,7 +609,7 @@ def commit_token(p: MiningTransaction, plan: TokenMinePlan, prepared: PreparedCa
             freq_html=freq[0],
             freq_sort=freq[1],
         )
-        markers = _markers_for(p, tok, card, content, video=video, tags=tags)
+        markers = _markers_for(p, plan, content, video=video, tags=tags)
         note = build_note(p.mine_cfg, card, content, tags, allow_duplicate=force, markers=markers)
         _attach_word_audio(p, note, card)
         if p.cancelled():
@@ -587,9 +621,11 @@ def commit_token(p: MiningTransaction, plan: TokenMinePlan, prepared: PreparedCa
             return
         # AnkiConnect cannot retract a request after this call begins.
         note_id = p.anki.add_note(note)
-        _persist_mined(p, note_id, card, video)
+        linked = _persist_mined(p, note_id, card, video)
         p.apply.mined_here()
         p.apply.preview_mined(card, tok, video, "duplicate" if force else "mined")
+        if not linked:
+            p.apply.toast("Note added to Anki. Could not save its scene link.", "warn")
     except AnkiError as e:
         p.apply.toast(f"mine failed: {e}", "err")
     except Exception as e:  # never let a mine crash the loop
@@ -615,7 +651,7 @@ def preflight_bulk(p: MiningTransaction) -> BulkMinePlan | None:
     if not targets:
         p.apply.toast("no new words", "warn")
         return None
-    items: list[BulkMineItem] = []
+    items: list[TokenMinePlan] = []
     duplicates = 0
     try:
         for idx in targets:
@@ -628,7 +664,9 @@ def preflight_bulk(p: MiningTransaction) -> BulkMinePlan | None:
             if dedupe(p.anki, p.mine_cfg, card.expression):
                 duplicates += 1
             else:
-                items.append(BulkMineItem(tok, card))
+                items.append(_plan_card(p, tok, card))
+        if _selection_changed(p):
+            return None
     except AnkiError as error:
         p.apply.toast(f"bulk failed: {error}", "err")
         return None
@@ -653,12 +691,13 @@ def commit_bulk(p: MiningTransaction, plan: BulkMinePlan, prepared: PreparedCapt
         mine_tags(video),
     )
     mined, dup = 0, plan.duplicates
+    missing_links = 0
     try:
         for item in plan.items:
             if p.cancelled():
                 break
             tok, card = item.token, item.card
-            freq = frequency(p.encounter.dict_set, tok)
+            freq = item.frequency
             content = CardContent(
                 sentence_html=bold_word(sentence, tok.surface),
                 picture=pic,
@@ -667,19 +706,24 @@ def commit_bulk(p: MiningTransaction, plan: BulkMinePlan, prepared: PreparedCapt
                 freq_html=freq[0],
                 freq_sort=freq[1],
             )
-            markers = _markers_for(p, tok, card, content, video=video, tags=tags)
+            markers = _markers_for(p, item, content, video=video, tags=tags)
             note = build_note(p.mine_cfg, card, content, tags, markers=markers)
-            if p.anki.can_add(note):
-                if p.cancelled():
-                    return
-                note_id = p.anki.add_note(note)
-                _persist_mined(p, note_id, card, video)
-                mined += 1
-            else:
+            if not p.anki.can_add(note):
                 dup += 1
-        p.apply.toast(f"mined {mined} · {dup} dup", "ok" if mined else "warn")
+                continue
+            if p.cancelled():
+                break
+            note_id = p.anki.add_note(note)
+            missing_links += int(not _persist_mined(p, note_id, card, video))
+            mined += 1
+        message, kind = f"mined {mined} · {dup} dup", "ok" if mined else "warn"
     except AnkiError as e:
-        p.apply.toast(f"bulk failed: {e}", "err")
+        message, kind = f"mined {mined} · bulk failed: {e}", "err"
+    if missing_links:
+        message += f" · Could not save {missing_links} scene link(s)."
+        if kind == "ok":
+            kind = "warn"
+    p.apply.toast(message, kind)
 
 
 def mined_expressions(anki, mine_cfg) -> set[str] | None:

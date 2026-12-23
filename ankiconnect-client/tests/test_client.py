@@ -37,6 +37,13 @@ def test_call_frames_v6_request_and_returns_result():
     ]
 
 
+def test_add_note_does_not_repeat_a_write_after_losing_the_reply():
+    transport = FakeTransport(TimeoutError(), {"result": 42, "error": None})
+    with pytest.raises(AnkiConnectUnavailable):
+        AnkiConnectClient(transport=transport).add_note({"deckName": "D"})
+    assert len(transport.payloads) == 1
+
+
 def test_application_error_is_not_retried():
     transport = FakeTransport(
         {"result": None, "error": "deck not found"},

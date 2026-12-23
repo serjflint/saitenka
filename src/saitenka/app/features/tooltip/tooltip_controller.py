@@ -870,9 +870,7 @@ class TooltipController:
         """Capture the Tooltip-owned facts safe for cross-feature decisions."""
         word = self._word_store.current
         return TooltipObservation(
-            dictionary_revision=getattr(
-                self._state.nest.key or self._state.view.key, "dictionary_revision", None
-            ),
+            dictionary_revision=getattr(self._state.view.key, "dictionary_revision", None),
             selected=self._selected,
             pause_enabled=self._pause_enabled,
             navigation_depth=len(self._nav_store.current.back),

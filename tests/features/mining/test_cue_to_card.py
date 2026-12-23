@@ -181,7 +181,11 @@ def test_colored_cue_lookup_and_media_are_mined_into_the_custom_card(
     ui.move_into_tip().press("MBTN_RIGHT")
     assert copied == ["読む【よむ】"]
     ui.press("Ctrl+m")
-    await_ready(lambda: bool(anki.added), "no Anki note arrived", pump=session.pump)
+    await_ready(
+        lambda: not session.graph.mining.operation_pending,
+        "mining operation did not finish",
+        pump=session.pump,
+    )
 
     assert len(anki.added) == 1
     picture = next(name for name in anki.stored if name.endswith(".jpg"))

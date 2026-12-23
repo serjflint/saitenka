@@ -11,6 +11,7 @@ from saitenka.app.features.tooltip import prefetch
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from typing import Literal
 
     from saitenka.app.features.help.help_controller import ScreenState
     from saitenka.app.features.mining.mining_controller import MiningController
@@ -79,14 +80,17 @@ class PreviewCommandEndpoint:
             self.render()
 
     def card_source(
-        self, *, at: float | None = None, merge_offer: object | None = None
+        self,
+        *,
+        at: float | Literal["current"] | None = "current",
+        merge_offer: object | None = None,
     ) -> miner_ui.CardSource:
         from saitenka.app.features.mining import miner
 
         access = self.mining.preview_access()
         target = self.mining.active_target
         state = self.playback.state
-        playhead = self.playback.state.value("time-pos") if at is None else at
+        playhead = state.value("time-pos") if at == "current" else at
         video = self.playback.state.value("path")
         return miner_ui.CardSource(
             deck=access.deck,
@@ -98,7 +102,7 @@ class PreviewCommandEndpoint:
             lines=[list(line) for line in self.cue.current.lines],
             study_lines=self.cue.current.study_lines,
             provenance=lambda video: miner.provenance(
-                float(playhead) if isinstance(playhead, int | float) else 0.0,
+                float(playhead) if isinstance(playhead, int | float) else None,
                 video,
             ),
             video_path=lambda: video,

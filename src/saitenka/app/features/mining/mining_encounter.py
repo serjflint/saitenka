@@ -95,9 +95,14 @@ class MiningEncounterSource:
                 self.max_bulk,
             ),
             dict_set=self.profile.dict_set,
+            dictionary_revision=(
+                tooltip.dictionary_revision
+                if tooltip.dictionary_revision is not None
+                else getattr(self.profile.dict_set, "revision", "")
+            ),
             ipc=self.ipc,
             media_path=path if isinstance(path, str) else None,
-            playhead=float(playhead) if isinstance(playhead, int | float) else 0.0,
+            playhead=float(playhead) if isinstance(playhead, int | float) else None,
             span=span,
             sentence_html=(
                 miner.sentence_html(cue.lines)

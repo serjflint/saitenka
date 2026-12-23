@@ -19,7 +19,12 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ankiconnect_client import AnkiConnectClient, AnkiConnectError, AnkiConnectUnavailable
+from ankiconnect_client import (
+    AnkiConnectClient,
+    AnkiConnectError,
+    AnkiConnectProtocolError,
+    AnkiConnectUnavailable,
+)
 
 if TYPE_CHECKING:
     from saitenka_card import MineConfig
@@ -150,6 +155,10 @@ class AnkiError(AnkiConnectError):
     """Saitenka compatibility name for an AnkiConnect application error."""
 
 
+class _InvalidReply(AnkiError):
+    """No trustworthy answer about a possibly completed write."""
+
+
 class _AnkiRetryable(AnkiConnectUnavailable, AnkiError):
     """A transient AnkiConnect failure (connection refused / timeout while Anki is briefly busy).
     ``stamina`` retries these ONCE, quickly — Anki being *not running* is a common steady state, so we
@@ -167,13 +176,13 @@ def is_unreachable(exc: BaseException) -> bool:
 
 # SSOT: the exceptions a single AnkiConnect interaction can raise. Any caller for whom Anki is
 # OPTIONAL (doctor probes, known-word coloring, mining) catches this to degrade instead of crashing.
-# ``AnkiError`` covers both an app error (deck/model missing) and the ``_AnkiRetryable`` down case;
-# the rest are transport/parse failures. Distinguish "just down" from "real fault" with is_unreachable.
+# Known-word refresh uses the raw client and bypasses AnkiError translation.
 ANKI_DOWN_ERRORS: tuple[type[Exception], ...] = (
     OSError,
     http.client.HTTPException,
     json.JSONDecodeError,
-    AnkiError,
+    UnicodeDecodeError,
+    AnkiConnectError,
 )
 
 
@@ -216,6 +225,14 @@ class Anki:
         except AnkiConnectUnavailable as exc:
             outcome = "unavailable"
             raise _AnkiRetryable(str(exc)) from exc
+        except (
+            AnkiConnectProtocolError,
+            http.client.HTTPException,
+            ValueError,  # JSON syntax, encoding and integer conversion limits
+            RecursionError,
+        ) as exc:
+            outcome = type(exc).__name__
+            raise _InvalidReply(f"invalid response for {action}") from exc
         except AnkiConnectError as exc:
             outcome = type(exc).__name__
             raise AnkiError(str(exc)) from exc
@@ -242,10 +259,21 @@ class Anki:
         return self._call("modelFieldNames", modelName=model) or []
 
     def can_add(self, note: dict) -> bool:
-        return bool((self._call("canAddNotes", notes=[note]) or [False])[0])
+        result = self._call("canAddNotes", notes=[note])
+        if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], bool):
+            raise _InvalidReply("invalid response for canAddNotes")
+        return result[0]
 
     def add_note(self, note: dict) -> int:
-        return self._call("addNote", note=note)
+        uncertain = "The note may have been added. Check Anki before retrying."
+        try:
+            note_id = self._call("addNote", note=note, attempts=1)
+        except (_AnkiRetryable, _InvalidReply) as exc:
+            raise AnkiError(uncertain) from exc
+        # Both Anki and the local scene link store use SQLite INTEGER keys.
+        if type(note_id) is not int or not 0 < note_id < 2**63:
+            raise AnkiError(uncertain)
+        return note_id
 
     def update_note_fields(self, note_id: int, fields: dict[str, str]) -> None:
         """Update retained fields once; a lost response must not replay stale content."""

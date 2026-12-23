@@ -115,6 +115,13 @@ capture: Saitenka reports the failure instead of extracting the wrong scene. Inv
 pre-zero spans are rejected; partially pre-zero spans start at media time zero. Existing saved
 records retain their original timestamps because their historical delay cannot be recovered.
 
+If mpv hasn't reported both cue bounds, you can still mine the word. Saitenka warns when it
+can't capture requested sentence audio. The **Mine** tab keeps the card without a seek target.
+If the playback position is unavailable, a new note omits the timestamp. In that case,
+a scene merge with valid cue bounds uses the delay-adjusted cue start for its frame and timestamp.
+If Anki fails to confirm an add, check Anki for the note before retrying. If Anki confirms the add
+and the local scene link fails to save, the note is available in Anki and Saitenka warns about the missing link.
+
 Hover a word and mine it straight into Anki — sentence, audio, and a clean screenshot — all
 without leaving the video. Mining needs **Anki open** with the **AnkiConnect** add-on.
 

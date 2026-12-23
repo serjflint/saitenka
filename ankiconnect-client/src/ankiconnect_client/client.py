@@ -112,7 +112,7 @@ class AnkiConnectClient:
         return bool((self.call("canAddNotes", notes=[note]) or [False])[0])
 
     def add_note(self, note: dict[str, Any]) -> int:
-        return int(self.call("addNote", note=note))
+        return int(self.call("addNote", note=note, attempts=1))
 
     def update_note_fields(self, note_id: int, fields: dict[str, str]) -> None:
         """Update retained fields once; a lost response must not replay stale content."""

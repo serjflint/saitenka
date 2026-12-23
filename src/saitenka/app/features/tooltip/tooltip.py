@@ -585,7 +585,7 @@ def hit_header_speaker(chrome: HeaderChrome, x: float, y: float) -> bool:
     )
 
 
-def _mine_link(dict_set, terms, mine_token, lb, tok) -> bool:
+def _mine_link(dict_set, terms, mine_token, lb, tok, *, dictionary_revision=None) -> bool:
     """A stacked entry's ⊕ arrives as a ``LinkBox('mine:<card_index>')`` (it rides the normal link
     hit-test). Mine that exact entry via ``cards_for(tok)[i]`` and report handled, so the caller does
     not treat it as a cross-reference navigation. Not a mine link → False.
@@ -596,9 +596,13 @@ def _mine_link(dict_set, terms, mine_token, lb, tok) -> bool:
     idx = mine_index(getattr(lb, "query", None))
     if tok is None or idx is None:
         return False
+    revision = getattr(dict_set, "revision", "")
+    if dictionary_revision is not None and revision != dictionary_revision:
+        mine_token(tok, dictionary_revision=dictionary_revision)
+        return True
     cards = dict_set.cards_for(tok, extra_terms=terms) if dict_set else []
     if 0 <= idx < len(cards):
-        mine_token(tok, card=cards[idx])
+        mine_token(tok, card=cards[idx], dictionary_revision=revision)
     return True
 
 
@@ -635,8 +639,16 @@ def _click_nested(
         and not (lb and lb.query.startswith("mine:"))
     ):
         dictionaries = panel.style.dict_set
-        cards = dictionaries.cards_for(nest.token, extra_terms=terms) if dictionaries else []
-        click.mine_token(nest.token, card=cards[0] if cards else None)
+        revision = getattr(dictionaries, "revision", "")
+        displayed_revision = getattr(nest.key, "dictionary_revision", revision)
+        cards = (
+            dictionaries.cards_for(nest.token, extra_terms=terms)
+            if dictionaries and displayed_revision == revision
+            else []
+        )
+        click.mine_token(
+            nest.token, card=cards[0] if cards else None, dictionary_revision=displayed_revision
+        )
     elif hit_header_speaker(chrome, x, y) and nest.state:
         speak(nest.state.reading)  # 🔊 → read the inner word aloud
     elif lb is not None and not _mine_link(
@@ -645,6 +657,7 @@ def _click_nested(
         click.mine_token,
         lb,
         nest.token,
+        dictionary_revision=getattr(nest.key, "dictionary_revision", None),
     ):
         nested_popup.open_link(ports, panel, lb, nest.xy, nest.scroll)  # cross-ref → navigate
     return True
@@ -676,7 +689,14 @@ def _click_tip(
         tok = inputs.tokens[hovered] if 0 <= hovered < len(inputs.tokens) else None
         # stacked entry ⊕ → mine that entry
         terms = hovered_meta(ports.word_store).terms
-        if _mine_link(panel.style.dict_set, terms, click.mine_token, lb, tok):
+        if _mine_link(
+            panel.style.dict_set,
+            terms,
+            click.mine_token,
+            lb,
+            tok,
+            dictionary_revision=getattr(ports.tip.view.key, "dictionary_revision", None),
+        ):
             log.debug("tip click → mine link %r", lb.query)
         else:
             # A headword kanji (``kanji:<ch>``) and a cross-reference both navigate the base tooltip IN

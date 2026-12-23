@@ -2,8 +2,7 @@
 path (✕ / Esc / new-cue / P) only hid the overlay, so the audio kept playing. These pin that the
 player handle is retained and stopped on every path.
 
-The real kill is procutil's job (tested there); here ``kill_process_tree`` is a recorder, so the fake
-handle never needs a real pid — we assert the *wiring* routes the handle to the killer and clears it."""
+The integration cases exercise real players with private and shared process groups."""
 
 from __future__ import annotations
 
@@ -54,8 +53,31 @@ def test_dismissal_kills_a_player_that_ignores_graceful_termination(tmp_path, mo
         proc.stdout.close()
 
 
+@pytest.mark.integration
+@pytest.mark.timeout(5)
+def test_preview_player_owns_its_process_group(monkeypatch, tmp_path):
+    import os
+    import sys
+
+    from saitenka.app import media
+
+    if os.name != "posix":
+        pytest.skip("POSIX process groups")
+    player = [sys.executable, "-c", "import time; time.sleep(10)"]
+    monkeypatch.setattr(media, "_play_cmd", lambda _path: player)
+    proc = media.play_audio(tmp_path / "clip.opus")
+    assert proc is not None
+    try:
+        assert os.getsid(proc.pid) == os.getpgid(proc.pid) == proc.pid
+        media.stop_audio(proc)
+        assert proc.wait(timeout=1) != 0
+    finally:
+        proc.kill()
+        proc.wait(timeout=1)
+
+
 class _FakeProc:
-    """Stands in for the ▶ clip's Popen; kill_process_tree is patched to a recorder, so no real pid."""
+    """Opaque player handle for dismissal routing."""
 
 
 def _preview_data() -> PreviewData:
@@ -70,11 +92,7 @@ def reader_with_clip(tmp_path, monkeypatch):
     recorded instead of touching a real process."""
     killed: list = []
 
-    def kill(proc, *, timeout=5):
-        assert timeout == 0
-        killed.append(proc)
-
-    monkeypatch.setattr(miner_ui, "kill_process_tree", kill)
+    monkeypatch.setattr(miner_ui, "stop_audio", killed.append)
     proc = _FakeProc()
     monkeypatch.setattr(miner_ui, "play_audio", lambda _p: proc)
     clip = tmp_path / "clip.opus"

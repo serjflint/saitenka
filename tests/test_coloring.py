@@ -127,8 +127,10 @@ class _FakeAnkiClient:
         self.calls.append(("findNotes", None))
         return list(self.state)
 
-    def notes_mod_time(self, ids: list[int]) -> list[dict]:
-        self.calls.append(("notesModTime", tuple(ids) or None))
+    def call(self, action: str, *, notes: list[int]) -> list[dict]:
+        assert action == "notesModTime"
+        ids = notes
+        self.calls.append((action, tuple(ids) or None))
         return [{"noteId": i, "mod": self.state[i][0]} for i in ids]
 
     def notes_info(self, ids: list[int]) -> list[dict]:
