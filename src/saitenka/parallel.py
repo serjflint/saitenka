@@ -79,8 +79,8 @@ def shared_executor(
     without this check, whichever test calls this first would leak its pool type (thread or process)
     into every later test in the same worker, e.g. a bound method submitted to a stale process pool
     dies with a ``PicklingError`` that has nothing to do with the test that actually hit it. Call
-    :func:`shutdown_shared_executor` to tear it down explicitly (a clean app exit doesn't need to —
-    daemon-owned resources die with the process)."""
+    :func:`shutdown_shared_executor` to begin teardown explicitly. Interpreter
+    shutdown still waits for outstanding pool work after a non-waiting shutdown."""
     global _shared, _shared_is_ft
     with _shared_lock:
         ft_now = is_free_threaded()

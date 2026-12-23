@@ -208,6 +208,28 @@ def test_profile_invalidation_during_blocking_prepare_drops_the_old_result() -> 
     assert len(ipc.jobs) == 1
 
 
+def test_duplicate_episode_cues_yield_before_warming_the_tail() -> None:
+    ipc = _CapturingIPC()
+    owner = CueAnnotationController(ipc, mode="full", cache_max=4)
+    owner.enable_async()
+    inputs = _inputs()
+    owner.dependencies_changed("", inputs)
+    index = CueIndex([Cue(i, i + 1, "猫") for i in range(64)] + [Cue(64, 65, "犬")])
+    owner.start_episode_warm(index, inputs)
+    ipc.finish_next()
+    owner.settle()
+    assert not ipc.jobs
+
+    for _ in index.cues:
+        assert ipc.fire_runtime_timer("lifecycle:episode-warm")
+        owner.settle()
+        if ipc.jobs:
+            break
+    ipc.finish_next()
+    assert owner.replace("犬", inputs).outcome is AnnotationOutcome.CACHED
+    owner.close()
+
+
 @pytest.mark.timeout(5)
 def test_retired_episode_cannot_land_a_blocked_synchronous_warm() -> None:
     owner = CueAnnotationController(FakeIPC(), mode="full", cache_max=4)

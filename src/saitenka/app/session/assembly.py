@@ -197,11 +197,13 @@ def build_session_assembly(
         options.keys,
         ui_scale=ui_scale,
     )
+    timers = LifecycleTimers(ipc)
     annotation_owner = CueAnnotationController(
         ipc,
         mode=options.tooltip.annotation_mode,
         cache_max=options.perf.token_cache_max,
         tokenizer_warm=tokenizer_warm,
+        timers=timers,
     )
     picker_owner = PickerController(
         ipc,
@@ -226,7 +228,6 @@ def build_session_assembly(
             mask_atlas_enabled=options.tooltip.mask_atlas,
         ),
     )
-    timers = LifecycleTimers(ipc)
     commands = tuple(
         CommandRegistration(
             "help",

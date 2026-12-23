@@ -256,14 +256,15 @@ mpv scripts (mpv_websocket, animecards) on the same socket. Two modes:
 
 ## Watch-party controls
 
-Saitenka runs alongside **Syncplay** — it attaches to each participant's *local* mpv, so it
-doesn't fight the synchronized playback. Turn hover auto-pause off (++alt+p++) and the
-study actions stay room-safe: opening tooltips, switching JP/EN, retrying providers,
-bookmarking, and opening analysis/help never pause or seek the room. Subtitle navigation
-stays available too:
+Saitenka attaches to each participant's local mpv. By default, hovering over a word
+can pause that player. Before a **Syncplay** session, use ++alt+p++ to toggle hover
+auto-pause and check that the message says `hover auto-pause: off`. You can still
+open tooltips. Each participant controls this setting separately.
+
+These shortcuts seek in mpv and can move playback for the room:
 
 - ++alt+left++ / ++alt+right++ — jump to the previous / next subtitle line.
 - ++alt+down++ — replay the current line from its start.
 
-An explicit sidebar seek is an ordinary synchronized seek, so the party stays aligned. For
-the full mapping, see the [keyboard shortcuts](shortcuts.md).
+Selecting a seek action in the sidebar can also move playback for the room.
+See the [keyboard shortcuts](shortcuts.md) for the full mapping.

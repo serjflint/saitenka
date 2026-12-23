@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from saitenka import otel_metrics
 from saitenka.app import study_text
 from saitenka.app.features.annotation import jobs as cue_annotation
+from saitenka.app.lifecycle_timers import LifecycleTimerKind, LifecycleTimers
 from saitenka.app.study_text import DISABLED, StudyRules
 from saitenka.app.token_cache import TokenCache, TokenizedCue, cue_key, event_lines
 
@@ -95,9 +96,11 @@ class CueAnnotationController:
         mode: subtitle_intents.AnnotationMode,
         cache_max: int,
         tokenizer_warm: Future[None] | None = None,
+        timers: LifecycleTimers | None = None,
     ) -> None:
         if mode not in {"full", "hover"}:
             raise ValueError(f"unknown annotation mode: {mode!r}")
+        self._timers = timers if timers is not None else LifecycleTimers(ipc)
         self._mode: subtitle_intents.AnnotationMode = mode
         self._hover_revealed = False
         self._token_cache = TokenCache(cache_max)
@@ -602,7 +605,10 @@ class CueAnnotationController:
         inputs = self._episode_inputs
         if coordinator is None or index is None or inputs is None:
             return
-        while coordinator.pending_count() < 4 and self._episode_cursor < len(index.cues):
+        # Cached and duplicate cues consume time without growing the queue.
+        for _ in range(4):
+            if coordinator.pending_count() >= 4 or self._episode_cursor >= len(index.cues):
+                break
             cue = index.cues[self._episode_cursor]
             self._episode_cursor += 1
             norm = cue_key(cue.text)
@@ -611,6 +617,10 @@ class CueAnnotationController:
                 self._work_inputs(norm, inputs),
                 priority=cue_annotation.AnnotationPriority.EPISODE,
             )
+
+        if self._episode_cursor < len(index.cues) and coordinator.pending_count() == 0:
+            # No job completion will wake the session to settle the next batch.
+            self._timers.schedule(LifecycleTimerKind.EPISODE_WARM, 0, lambda: None)
 
     def _warm_episode(
         self,
@@ -649,6 +659,8 @@ class CueAnnotationController:
         log.info("episode token warm: %d/%d cues into the token cache", warmed, len(index.cues))
 
     def _cancel_episode_warm(self) -> None:
+        if self._episode_index is not None:
+            self._timers.cancel(LifecycleTimerKind.EPISODE_WARM)
         self._episode_lease += 1
         self._warm_cancel.set()
         self._warm_cancel = threading.Event()
