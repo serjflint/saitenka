@@ -123,6 +123,7 @@ def test_reconnect_buffering_is_not_mailbox_admission(monkeypatch, tmp_path):
     try:
         assert ipc.replay_entered.wait(1)
         ipc.publish({"event": "property-change", "name": "osd-dimensions", "data": {}}, epoch=1)
+        ipc.publish({"event": "property-change", "name": "video-out-params", "data": {}}, epoch=1)
         buffered = query_evidence.safe_snapshot(query_evidence.registry.snapshot())
         ipc.replay_release.set()
         while not any(isinstance(event, ConnectionReady) for event in ipc.drain(timeout=0.1)):
@@ -134,10 +135,11 @@ def test_reconnect_buffering_is_not_mailbox_admission(monkeypatch, tmp_path):
 
     assert buffered["owners"][0]["ingress"]["counts"]["queued"] == 0
     rows = payload["player_query_health"]["owners"][0]["ingress"]["recent"]
-    assert [(row["source"], row["outcome"]) for row in rows] == [
-        ("wire", "buffered"),
-        ("replay-read", "queued"),
-        ("wire", "queued"),
+    assert [(row["property"], row["source"], row["outcome"]) for row in rows] == [
+        ("osd-dimensions", "wire", "buffered"),
+        ("video-out-params", "wire", "buffered"),
+        ("osd-dimensions", "replay-read", "queued"),
+        ("video-out-params", "wire", "queued"),
     ]
 
 

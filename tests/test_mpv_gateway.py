@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import threading
 import time
 from concurrent.futures import Future
 
 import pytest
+from util import FakeTransport
 
 from saitenka.app.session.mpv_gateway import MpvGateway
 from saitenka.mpvio.ipc import IPCRequest, MpvIPC
@@ -75,12 +77,14 @@ class FakeIPC:
         self.requests.append(request)
         return request
 
-    def command(self, *args, **_kwargs) -> dict:
+    def command(self, *args, on_wire_reply=None, **_kwargs) -> dict:
         self.commands.append(args)
         if args and args[0] == "observe_property" and self.replay_entered is not None:
             self.replay_entered.set()
             assert self.replay_release is not None
             assert self.replay_release.wait(1)
+        if on_wire_reply is not None:
+            on_wire_reply()
         return {"error": "success", "data": args[-1]}
 
     def reconnect_once(self) -> bool:
@@ -365,6 +369,42 @@ def test_candidate_wire_event_is_not_published_before_replay_commits() -> None:
 
 
 @pytest.mark.timeout(5)
+@pytest.mark.parametrize("after_reply", [False, True])
+def test_reconnect_only_replays_pause_changes_after_its_snapshot(after_reply):
+    from saitenka.app.session.routes import install_session_reactor
+    from saitenka.runtime.playback_slice import PlaybackStore
+
+    class Peer(FakeTransport):
+        def write(self, data):
+            request = json.loads(data)
+            reply = {"request_id": request["request_id"], "error": "success", "data": False}
+            messages = [reply]
+            if self is replacement and request["command"] == ["get_property", "pause"]:
+                change = {"event": "property-change", "name": "pause", "data": True}
+                messages = [reply, change] if after_reply else [change, reply]
+            self.feed(b"".join(json.dumps(msg).encode() + b"\n" for msg in messages))
+
+    original, replacement = Peer(), Peer()
+    ipc = MpvIPC("unused")
+    ipc._transport = original
+    ipc._dial = lambda _path, _timeout: replacement
+    ipc._start_reader()
+    gateway = MpvGateway(ipc, SessionMailbox())
+    try:
+        install_session_reactor(gateway, startup_hint=False)
+        playback = PlaybackStore(ipc)
+        # A second snapshot keeps replay open through both lines of the first reply.
+        gateway.register_observers(("pause", "mute"))
+        original.close()
+        while "ConnectionReady" not in gateway.routing_census():
+            ipc.drain_events(None)
+        assert playback.current.state.paused is after_reply
+    finally:
+        gateway.close()
+        ipc.close()
+
+
+@pytest.mark.timeout(5)
 def test_replaying_connection_blocks_commands_and_buffers_wire_events() -> None:
     mailbox = SessionMailbox()
     ipc = FakeIPC()
@@ -377,7 +417,7 @@ def test_replaying_connection_blocks_commands_and_buffers_wire_events() -> None:
 
     ipc.connection_sink("lost", 0)
     assert ipc.replay_entered.wait(1)
-    ipc.publish({"event": "property-change", "name": "pause", "data": False}, epoch=1)
+    ipc.publish({"event": "property-change", "name": "mute", "data": False}, epoch=1)
     blocked = SendMpvCommand(
         EffectId(71),
         Owner.SESSION,
@@ -400,7 +440,7 @@ def test_replaying_connection_blocks_commands_and_buffers_wire_events() -> None:
         ConnectionReplaced(1),
         PropertyObserved("pause", "pause"),
         FileLoaded(),
-        PropertyObserved("pause", data=False),
+        PropertyObserved("mute", data=False),
         ConnectionReady(1),
     ]
 
@@ -671,3 +711,57 @@ def test_a_correlated_write_reaches_the_wire_before_a_following_read() -> None:
     ipc.command("get_property", "track-list")
 
     assert order == ["write:sub-add", "read:track-list"]
+
+
+@pytest.mark.timeout(5)
+@pytest.mark.parametrize(
+    ("verb", "name", "error", "recover"),
+    [
+        ("get_property", "secondary-sub-text", "property unavailable", True),
+        ("get_property", "secondary-sub-text", "property is unavailable", True),
+        ("get_property", "options/subtitle-layout", "unknown property", True),
+        ("get_property", "options/subtitle-layout", "property not found", True),
+        ("get_property", "subtitle-layout-revision", "property unavailable", True),
+        ("get_property", "pause", "property unavailable", False),
+        ("get_property", "secondary-sub-text", "disconnected", False),
+        ("get_property", "secondary-sub-text", "timeout", False),
+        ("observe_property", "secondary-sub-text", "property not found", False),
+    ],
+)
+def test_reconnect_clears_only_absent_optional_values(verb, name, error, recover):
+    class ReplayIPC(FakeIPC):
+        def command(self, *args, **kwargs):
+            result = super().command(*args, **kwargs)
+            if self.reconnected.is_set() and args[0] == verb and args[-1] == name:
+                return {"error": error, "data": "stale"}
+            if args == ("get_property", "pause"):
+                return {"error": "success", "data": not self.reconnected.is_set()}
+            return result
+
+    ipc = ReplayIPC()
+    ipc.reconnect_results = [True]
+    ipc.reconnects_left = 1
+    gateway = MpvGateway(ipc, SessionMailbox())
+    gateway.register_observers((name,) if name == "pause" else (name, "pause"))
+    assert ipc.connection_sink is not None
+    ipc.connection_sink("lost", 0)
+
+    events = []
+
+    def wait_ready():
+        while ConnectionReady(1) not in events:
+            ipc.session_loop.receive(None, events.append)
+
+    try:
+        if not recover:
+            with pytest.raises(OSError, match="mpv-disconnected"):
+                wait_ready()
+            assert ConnectionReplaced(1) not in events
+            return
+        wait_ready()
+        assert PropertyObserved(name, None) in events
+        assert PropertyObserved("pause", data=False) in events
+        ipc.publish({"event": "property-change", "name": name, "data": "fresh"}, epoch=1)
+        assert ipc.drain() == [PropertyObserved(name, "fresh")]
+    finally:
+        gateway.close()

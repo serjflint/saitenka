@@ -132,6 +132,33 @@ def test_mouse_controls_live_in_a_separate_forced_section(make_session):
     assert ipc.commands[-1] == ("disable-section", name)
 
 
+def test_close_releases_mouse_when_interactive_disable_is_still_pending(make_session):
+    from concurrent.futures import Future
+
+    from saitenka.mpvio.ipc import IPCRequest
+
+    disable = ("disable-section", bindings.MOUSE_SECTION)
+
+    class HeldDisable(FakeIPC):
+        def command_async(self, *args, **kwargs):
+            if args == disable:
+                self.pending = Future()
+                return IPCRequest(1, 0, self.pending)
+            return super().command_async(*args, **kwargs)
+
+    ipc = HeldDisable()
+    reader = make_session(ipc)
+    reader.graph.commands.install_input()
+    reader.graph.mouse.take()
+    reader.graph.mouse.sync()
+    assert disable not in ipc.commands
+    assert not ipc.pending.done()
+
+    reader.close()
+
+    assert disable in ipc.commands
+
+
 def test_hover_reacts_to_the_pointer_observation_not_to_a_tick(make_session):
     """A pointer observation moves hover without a polling turn."""
     ipc = FakeIPC()
@@ -744,7 +771,7 @@ def test_settle_guard_reinstalls_retired_identity_for_same_text(make_session):
     assert reader.graph.track_commands.navigation.current.nav_idx == 1
 
 
-def test_navigation_identity_reinstall_does_not_count_the_cue_twice(monkeypatch):
+def _session_recorder():
     from saitenka.app.session_stats import SessionRecorder
 
     class Writer:
@@ -754,15 +781,54 @@ def test_navigation_identity_reinstall_does_not_count_the_cue_twice(monkeypatch)
         def close(self, _timeout=2.0) -> None:
             pass
 
-    reader, ipc = _reader_with_index(monkeypatch)
-    reader.graph.history.replace_recorder(
-        SessionRecorder(
-            "/anime/Show 01.mkv",
-            clock=lambda: 0.0,
-            wall_clock=lambda: 0.0,
-            writer=Writer(),
-        )
+    return SessionRecorder(
+        "/anime/Show 01.mkv", clock=lambda: 0.0, wall_clock=lambda: 0.0, writer=Writer()
     )
+
+
+@pytest.mark.parametrize("text_first", [True, False])
+def test_split_indexed_cue_counts_once_but_later_identical_cue_counts_again(
+    make_session, tmp_path, text_first
+):
+    reader = make_session(FakeIPC(), infrastructure=SessionInfrastructure(renderer=NullRenderer()))
+    graph = reader.graph
+    recorder = _session_recorder()
+    graph.history.replace_recorder(recorder)
+    graph.playback.start_session()
+    path = tmp_path / "track.srt"
+    path.write_text(
+        "1\n00:00:01,000 --> 00:00:02,000\n猫\n\n"
+        "2\n00:00:02,000 --> 00:00:03,000\n犬\n\n"
+        "3\n00:00:03,000 --> 00:00:04,000\n犬\n",
+        encoding="utf-8",
+    )
+
+    def timing(start, end):
+        graph.playback.observe("sub-start", start)
+        graph.playback.observe("sub-end", end)
+        reader.pump()
+
+    graph.playback.observe("sub-text", "猫")
+    timing(1.0, 2.0)
+    graph.subtitle_navigation.load_index(path)
+    assert recorder.snapshot.cue_count == 1
+    if not text_first:
+        timing(2.0, 3.0)
+    graph.playback.observe("sub-text", "犬")
+    reader.pump()
+    if text_first:
+        timing(2.0, 3.0)
+    assert recorder.snapshot.cue_count == 2
+    assert graph.playback.value("sub-start") == 2.0
+    assert graph.playback.value("sub-end") == 3.0
+    graph.playback.observe("time-pos", 2.9)
+    timing(3.0, 4.0)
+    assert recorder.snapshot.cue_count == 3
+
+
+def test_navigation_identity_reinstall_does_not_count_the_cue_twice(monkeypatch):
+    reader, ipc = _reader_with_index(monkeypatch)
+    reader.graph.history.replace_recorder(_session_recorder())
     reader.graph.cue.set_subtitle("いち")
     ipc.props["sub-start"] = 1.0
     reader.command(_msg_for(ipc, "Alt+RIGHT"))

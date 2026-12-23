@@ -11,6 +11,7 @@ logs.
 
 - Uninstall now requires confirmation or an explicit `--yes`. It removes recognized Saitenka
   files and reports leftovers, including older unmarked data and unrecognized mpv launchers.
+- Playback reconciles observations across reconnects and retires stale cues when files or subtitle tracks change.
 
 ## [4.8.1] - 2026-11-14
 

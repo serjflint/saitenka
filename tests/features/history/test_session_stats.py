@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from saitenka.app.features.history.history_owner import HistoryOwner
 from saitenka.app.session_stats import (
     AsyncSessionWriter,
+    SessionCue,
     SessionRecorder,
     SessionSnapshot,
     SessionStore,
@@ -76,10 +77,10 @@ def test_recorder_revision_updates_dedup_identity_without_counting_another_cue()
         wall_clock=lambda: 0.0,
         writer=FakeWriter(),
     )
-    recorder.record_cue(("jp", 1.0, 2.0, "字幕"))
+    recorder.record_cue(SessionCue("jp", "字幕", (1.0, 2.0)))
 
-    recorder.revise_cue(("jp", 3.0, 4.0, "字幕"))
-    recorder.record_cue(("jp", 3.0, 4.0, "字幕"))
+    recorder.revise_cue(SessionCue("jp", "字幕", (3.0, 4.0)))
+    recorder.record_cue(SessionCue("jp", "字幕", (3.0, 4.0)))
 
     assert recorder.snapshot.cue_count == 1
 
@@ -185,8 +186,8 @@ def test_recorder_aggregates_events_and_language_time():
 
     recorder.accrue(paused=False, language="jp")
     recorder.accrue(paused=False, language="en")
-    recorder.record_cue(("jp", 1.0, 2.0, "字幕"))
-    recorder.record_cue(("jp", 1.0, 2.0, "字幕"))
+    recorder.record_cue(SessionCue("jp", "字幕", (1.0, 2.0)))
+    recorder.record_cue(SessionCue("jp", "字幕", (1.0, 2.0)))
     recorder.record_lookup()
     recorder.record_capture()
     recorder.record_mined(2)
@@ -236,3 +237,14 @@ def test_disabled_stats_does_not_touch_ipc():
     )
 
     assert recorder is None
+
+
+def test_repeated_filtered_cues_use_observed_spans_when_neither_matches_the_index():
+    recorder = SessionRecorder(
+        "/anime/Show 01.mkv", clock=lambda: 0.0, wall_clock=lambda: 0.0, writer=FakeWriter()
+    )
+    recorder.record_cue(SessionCue("jp", "猫", (1.0, 2.0), indexed=True))
+    recorder.record_cue(SessionCue("jp", "猫", (3.0, 4.0), indexed=True))
+    assert recorder.snapshot.cue_count == 2
+    recorder.record_cue(SessionCue("jp", "猫", (5.0, 6.0), indexed=True, start_ms=5000))
+    assert recorder.snapshot.cue_count == 3

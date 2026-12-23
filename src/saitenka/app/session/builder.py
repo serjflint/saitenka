@@ -577,10 +577,8 @@ def build_session_graph(  # noqa: PLR0913 -- resolved graph conversion is comple
         tracks=subtitle_tracks,
         navigation=navigation,
         playback=playback_observation,
-        property_value=playback_observation.query,
-        selection_verified=lambda tracks, sid: playback_observation.install_seed(
-            {"track-list": tracks, "sid": sid}
-        ),
+        property_value=playback_observation.value,
+        selection_verified=playback_observation.verified_colored_copy,
         notifications=notifications,
         invalidate=analysis_commands.invalidate,
         translation_visible=lambda: translation_ref.get().active(translation_observation.current()),
@@ -870,13 +868,16 @@ def build_session_graph(  # noqa: PLR0913 -- resolved graph conversion is comple
     )
     episode_watch = episode_reslot.EpisodeWatch(
         prop=playback_observation.query,
-        replace_source=cue_coordinator.replace_source,
+        replace_source=cue_coordinator.replace_episode,
         mark_authored_probe_dirty=authored_subtitle_probe.mark_dirty,
     )
 
     def subtitle_selection_changed(sid: object) -> None:
+        if playback_observation.state.cue.awaiting_text:
+            cue_coordinator.retire_observation()
         subtitle_presentation.refresh.retire()
         _adopt_selected_subtitle(subtitle_presentation, track_commands.ports, sid)
+        playback_observation.refresh_track_cue(sid)
         colored_track.request()
 
     def subtitle_timing_changed() -> None:
@@ -910,10 +911,14 @@ def build_session_graph(  # noqa: PLR0913 -- resolved graph conversion is comple
     def render_space_changed() -> None:
         presentation.redraw_after_resize()  # follows the sidebar itself once the OSD is re-read
 
+    def media_path_changed(path: object) -> None:
+        cue_coordinator.retire("source")
+        playback_observation.refresh_source(path)
+
     playback_projection = playback_projection_ref.bind(
         PlaybackProjection(
             PlaybackApplication(
-                media_path_changed=lambda _path: cue_coordinator.retire("source"),
+                media_path_changed=media_path_changed,
                 retire_cue=cue_coordinator.retire,
                 probe_authored_subtitle=authored_subtitle_probe.resolve,
                 observe_cue=cue_coordinator.observe,

@@ -6,6 +6,7 @@ import threading
 import time
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from typing import TYPE_CHECKING
 
 from saitenka.app.query_evidence import QueryEvidence
@@ -68,6 +69,14 @@ class ConnectionPhase(StrEnum):
 
 
 _CANDIDATE_EVENT_LIMIT = 256
+# Layout extensions can be absent, and a secondary track may arrive after reconnect.
+_OPTIONAL_SNAPSHOTS = {"subtitle-layout-revision", "options/subtitle-layout", "secondary-sub-text"}
+_ABSENT_PROPERTY_ERRORS = (
+    "property not found",
+    "unknown property",
+    "property unavailable",
+    "property is unavailable",
+)
 
 
 class MpvGateway:
@@ -601,6 +610,20 @@ class MpvGateway:
         ):
             self._request_close(retry_epoch)
 
+    def _snapshot_received(self, epoch: int, name: str) -> None:
+        # Only the reader knows which changes preceded this property's reply.
+        with self._lock:
+            if (
+                epoch != self._connection_epoch
+                or self._connection_phase is not ConnectionPhase.REPLAYING
+            ):
+                return
+            self._candidate_events = [
+                event
+                for event in self._candidate_events
+                if event.get("event") != "property-change" or event.get("name") != name
+            ]
+
     def _replay_observers(self, connection_epoch: int) -> tuple[dict, ...] | None:
         with self._lock:
             names = self._observers
@@ -619,12 +642,19 @@ class MpvGateway:
                 != "success"
             ):
                 return None
-            reply = self._query_evidence.command(
-                self._ipc.command, "get_property", name, epoch=connection_epoch
+            read = partial(
+                self._ipc.command,
+                on_wire_reply=partial(self._snapshot_received, connection_epoch, name),
             )
-            if reply.get("error") != "success":
+            reply = self._query_evidence.command(read, "get_property", name, epoch=connection_epoch)
+            error = reply.get("error")
+            if name in _OPTIONAL_SNAPSHOTS and error in _ABSENT_PROPERTY_ERRORS:
+                data = None
+            elif error == "success":
+                data = reply.get("data")
+            else:
                 return None
-            replay.append({"event": "property-change", "name": name, "data": reply.get("data")})
+            replay.append({"event": "property-change", "name": name, "data": data})
         return tuple(replay)
 
     def _request_close(self, connection_epoch: int) -> None:

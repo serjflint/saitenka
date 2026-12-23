@@ -186,6 +186,7 @@ class SourceReplaced:
     """Declaration: a new authored subtitle source is live."""
 
     path: object = None
+    preserve_cue_text: bool = False
 
 
 type PlaybackEvent = (

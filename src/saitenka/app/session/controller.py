@@ -77,7 +77,10 @@ class SessionController:
     def _drain_event(self, event: object) -> None:
         graph = self._graph
         if isinstance(event, events.FileLoaded):
-            graph.episode_watch.file_loaded()
+            path = graph.episode_watch.file_loaded()
+            if path and path != graph.playback.state.value("path"):
+                graph.playback.observe("path", path)
+            graph.playback.refresh_loaded_cue(path)
         elif isinstance(event, UserCommand):
             graph.commands.perform(event)
         else:

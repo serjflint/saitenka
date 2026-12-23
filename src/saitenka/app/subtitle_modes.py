@@ -52,13 +52,17 @@ log = logging.getLogger(__name__)
 
 def loaded_sub_tracks(ipc) -> list[dict]:
     """Every subtitle track mpv has loaded, colored copies and their origins alike."""
-    data = ipc.query("track-list") or []
+    return _subtitle_tracks(ipc.query("track-list") or [])
+
+
+def _subtitle_tracks(data: list[dict]) -> list[dict]:
     return [track for track in data if track.get("type") == "sub"]
 
 
-def sub_tracks(ipc) -> list[dict]:
+def sub_tracks(ipc, *, observed: object = None) -> list[dict]:
     """The subtitle tracks discovery chooses from: a loaded colored copy stands in for its origin."""
-    return colored_subs.hide_origins(loaded_sub_tracks(ipc))
+    tracks = _subtitle_tracks(observed) if isinstance(observed, list) else loaded_sub_tracks(ipc)
+    return colored_subs.hide_origins(tracks)
 
 
 def _send(ipc, identity: str, *command: object) -> None:
@@ -268,6 +272,7 @@ class TrackPorts:
 
     ipc: object
     get: PropertyGet
+    value: PropertyGet
     toast: Toast
     tracks: Callable[[], SubtitleTrackState]
     declare: Callable[[SubtitleEvent], SubtitleTrackState]
@@ -341,43 +346,33 @@ def on_primary_changed(ports: TrackPorts, sid, *, prepared: dict | None = None) 
     state = ports.tracks()
     if sid == state.secondary_sid:
         return
-    announce_track(ports, sid)
     if sid is None:
         return
+    data = ports.value("track-list")
+    loaded = _subtitle_tracks(data) if isinstance(data, list) else []
+    announce_track(ports, sid, colored_subs.hide_origins(loaded))
     known = sid in {state.jp_sid, state.en_sid}
+    selected = prepared or next((t for t in loaded if t.get("id") == sid), None)
     if not known and prepared is None:
-        # The user just made this track primary (manual cycle / drag-'n'-drop). Index it from disk
-        # FIRST, so an untagged track can be classified by its actual content just below.
         ports.drop_index()
         ports.rebuild_index()
+        # A newly added sid can arrive before its track-list entry.
+        if selected is None:
+            return
         from saitenka.app import subtitle_artifact
 
-        selected = next(
-            (track for track in loaded_sub_tracks(ports.ipc) if track.get("id") == sid), None
-        )
         if not isinstance(
-            subtitle_artifact.resolve(selected, media_path=ports.get("path")),
+            subtitle_artifact.resolve(selected, media_path=ports.value("path")),
             subtitle_artifact.ArtifactUnavailable,
         ):
             return
-    language = (
-        _primary_role_for(
-            sid,
-            SubtitleTracks(state.jp_sid, state.en_sid),
-            track_lang=prepared.get("lang"),
-            sample=ports.sample_cue(),
-            primary_slang=state.slang,
-            second_slang=state.second_slang,
-        )
-        if prepared is not None
-        else _primary_role(
-            ports.ipc,
-            sid,
-            SubtitleTracks(state.jp_sid, state.en_sid),
-            ports.sample_cue(),
-            state.slang,
-            state.second_slang,
-        )
+    language = _primary_role_for(
+        sid,
+        SubtitleTracks(state.jp_sid, state.en_sid),
+        track_lang=selected.get("lang") if selected else None,
+        sample=ports.sample_cue() if not known else "",
+        primary_slang=state.slang,
+        second_slang=state.second_slang,
     )
     changed = language != state.language
     if not known:
@@ -390,28 +385,9 @@ def on_primary_changed(ports: TrackPorts, sid, *, prepared: dict | None = None) 
     if changed:
         ports.invalidate()
     if ports.translation_visible():
-        setup_secondary(ports)
+        setup_secondary(ports, primary_sid=sid)
     else:
         release_secondary(ports)
-
-
-def _primary_role(
-    ipc, sid, tracks: SubtitleTracks, sample: str, primary_slang: str, second_slang: str
-) -> Language:
-    """Which role a newly-primary track plays, from its tag or its content.
-
-    Takes the facts, like `_sample_cue_text` beside it. `ipc` stays because the track list is a
-    query, not a fact the caller holds — it is the mpv-read contract, not the host.
-    """
-    lang = next((t.get("lang") for t in sub_tracks(ipc) if t.get("id") == sid), None)
-    return _primary_role_for(
-        sid,
-        tracks,
-        track_lang=lang,
-        sample=sample,
-        primary_slang=primary_slang,
-        second_slang=second_slang,
-    )
 
 
 def _sample_cue_text(sub_index, sub_text: str, limit: int = 20) -> str:
@@ -422,10 +398,9 @@ def _sample_cue_text(sub_index, sub_text: str, limit: int = 20) -> str:
     return sub_text or ""
 
 
-def announce_track(ports: TrackPorts, sid) -> None:
+def announce_track(ports: TrackPorts, sid, tracks: list[dict]) -> None:
     if sid == ports.tracks().announced_sid:
         return
-    tracks = sub_tracks(ports.ipc)
     for index, track in enumerate(tracks, 1):
         if track.get("id") == sid:
             if colored_subs.is_copy(track):
@@ -442,7 +417,8 @@ def announce_track(ports: TrackPorts, sid) -> None:
 def select_track(ports: TrackPorts, sid: int, target: Language) -> None:
     """Carry out a decided language switch: make ``sid`` primary and adopt ``target`` as the role."""
     state = ports.tracks()
-    tracks = discover_tracks(ports.ipc, state.slang, state.second_slang)
+    available = sub_tracks(ports.ipc)
+    tracks = _discover(available, state.slang, state.second_slang)
     ports.declare(SubtitleTracksDiscovered(tracks.jp_sid, tracks.en_sid))
     _send(ports.ipc, "clear-secondary", "set_property", "secondary-sid", "no")
     ports.declare(SubtitleSecondaryLeased(None))
@@ -457,7 +433,7 @@ def select_track(ports: TrackPorts, sid: int, target: Language) -> None:
     else:
         release_secondary(ports)
     ports.rebuild_index()
-    announce_track(ports, sid)
+    announce_track(ports, sid, available)
 
 
 def adopt_current_as_target(ports: TrackPorts, sid) -> None:

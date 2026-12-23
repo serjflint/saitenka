@@ -68,7 +68,8 @@ class SubtitleTrackCoordinator:
     def ports(self) -> subtitle_modes.TrackPorts:
         return subtitle_modes.TrackPorts(
             ipc=self.ipc,
-            get=self.property_value,
+            get=self.ipc.query,
+            value=self.property_value,
             toast=self.notifications.show,
             tracks=self.current,
             declare=self.tracks.dispatch,
@@ -98,10 +99,10 @@ class SubtitleTrackCoordinator:
         self.navigation.current.sub_index = None
 
     def sample_cue(self) -> str:
-        return subtitle_modes._sample_cue_text(
-            self.navigation.current.sub_index,
-            self.playback.cue.text,
-        )
+        index = self.navigation.current.sub_index
+        # A sid change can leave the preceding track's raw sub-text in the snapshot.
+        text = "" if index else str(self.ipc.query("sub-text") or "")
+        return subtitle_modes._sample_cue_text(index, text)
 
     def clear_cue(self) -> None:
         self.install_cue("")
