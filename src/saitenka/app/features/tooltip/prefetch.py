@@ -514,19 +514,15 @@ def _lookahead_items(
 
 
 def _head_priority(verdict: TokenVerdict) -> int | None:
-    """Lower sorts first; ``None`` means "not worth a render job at all," which is the
-    real RAM/CPU cap on this feature (selectivity, not just the queue's ``maxsize``). n+1/forgotten
-    (the word the system already expects to be looked up) first, then rarer frequency bands; already-
-    ``known`` words are excluded outright.
+    """Lower sorts first. A frequency band can qualify even a known word.
 
-    Known blind spot: a word absent from the frequency list entirely (arguably the RAREST case) has no
-    band — indistinguishable here from a word that is merely low-signal — so it is excluded rather than
-    risking treating an ordinary word as high-priority."""
+    An absent rank alone cannot distinguish a rare word from a low-signal token.
+    """
     if verdict.is_n_plus_one or (verdict.is_content and verdict.fsrs_state == "forgotten"):
         return 0
     if verdict.freq_band is not None:
         return 1 + (5 - verdict.freq_band)  # rarer (higher band) sorts first
-    return None  # known / no signal — plain decode-warming is enough
+    return None
 
 
 def _head_prefetch_candidate(

@@ -1,6 +1,6 @@
 # AGENTS.md — Saitenka (Japanese immersion tooling)
 
-Guidance for AI agents and developers working in this repo. Feature docs: the docs site
+Evaluate significant changes against [PRINCIPLES.md](PRINCIPLES.md). Feature docs: the docs site
 (`docs/`, `mkdocs.yml` → [saitenka.readthedocs.io](https://saitenka.readthedocs.io); run/usage/dev live
 there), `docs/contributing/rendering.md` (renderer design), and `ARCHITECTURE.md` (module map + data flow).
 
@@ -78,7 +78,7 @@ scripts declare deps via PEP 723 inline metadata.
   implementing. **Before widening a threshold, tolerance or timeout, check the git history for that
   value**: if it has been widened before and the thing still flakes, the threshold is not the variable.
   Tooling, baselines and how a noisy metric is gated → `BENCHMARKS.md`.
-- **Dev gate:** `uv run poe all` is the pre-push gate (CI mirrors it — `.github/workflows/ci.yml`);
+- **Dev gate:** CI mirrors the final gate (`.github/workflows/ci.yml`).
   `poe pre-release` is the pre-tag superset. Task definitions are `[tool.poe.tasks]` (SSOT); how to read
   each failure, the advisory tiers, and the free-threaded / 3.13-pinned-env traps → the **dev-gate skill**
   (`.agents/skills/dev-gate/`). The repo-root `pyproject.toml` is the package, environment, task, and
@@ -89,10 +89,9 @@ scripts declare deps via PEP 723 inline metadata.
   `complexity` is ratcheted against `complexipy-snapshot.json` (never regenerate to silence a
   regression); the only copyleft in the graph is our own GPL `deinflect`; new advisory tools are
   test-driven on THIS repo first, preferring out-of-process binaries (free-threading-safe).
-- **Inner loop (not a gate):** `uv run poe affected` runs only the tests a change can touch (ruff
-  dependency-graph reverse-closure + full-run fallback on blind spots) — seconds instead of the ~32s full
-  `poe test`, for the edit→feedback cycle. It over-approximates, never under-selects; `poe all`/`poe
-  test-ft` stays the correctness net before push. `--base origin/main` to check a committed branch.
+- **Inner loop:** `uv run poe affected` estimates affected application tests from static imports.
+  Dynamic edges can escape selection. Run relevant package tests separately.
+  Use `--base origin/main` for a committed branch.
 - **Releasing:** `RELEASING.md` is canonical. Locally: curate `RELEASE_NOTES.md` (or lift `##
   [Unreleased]` verbatim) → `poe release-prepare` → merge PR. Then **pushing the `vX.Y.Z` tag is the
   whole publish** — `.github/workflows/release.yml` builds once and ships the GitHub Release **and** PyPI
@@ -102,11 +101,8 @@ scripts declare deps via PEP 723 inline metadata.
 
 ## Quality gates — when to run what
 
-Tight loop: the **cheapest sufficient** check; escalate by the change's risk, not by reflex. `poe all` is
-the floor for every change; 3–6 are escalations, not replacements.
-
-1. **Editing** → `poe affected` (seconds — only the affected tests). Inner loop.
-2. **Before commit / push** → `poe all` (the deterministic gate). Green = enough for a routine change.
+1. **Editing** → use the cheapest sufficient focused check or `poe affected`.
+2. **Before every push** → run `uv run poe all` on the finished change.
 3. **Adding / rewriting a test** → the **`write-test`** skill; `poe test-live` proves the oracle bites.
 4. **Touching the algorithmic pure core, or killing a survivor** → the **`test-adequacy`** skill
    (`poe mutate` / `fuzz` / `crosshair`, opt-in, minutes).
@@ -114,11 +110,8 @@ the floor for every change; 3–6 are escalations, not replacements.
    (isolated reviewer, artifact only, P0–P3) is the high-quality gate before a human's eyes.
 6. **Idle time, nothing in flight** → the **Sharpen** / **Grow** loops (fix / write tests) — never against
    a module under active feature work.
-7. **A migration landed, or the meters read green and something still feels wrong** → the
-   **`architecture-review`** skill — an isolated reviewer judging fitness (not code) against the
-   product's goals. On a cadence, so drift is caught by schedule rather than by accident; the run
-   reports and the claim census that carries between runs live in `.agents/architecture-review/`
-   (its `SPEC.md` owns that contract, the skill owns the judgement).
+7. **After migrations, on suspected drift or when a review is due** → use **`architecture-review`**.
+   See [review cadence and evidence](.agents/architecture-review/SPEC.md).
 
 ## Refactoring
 
