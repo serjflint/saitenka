@@ -246,7 +246,7 @@ mpv scripts (mpv_websocket, animecards) on the same socket. Two modes:
 
     ```console
     saitenka install-plugin      # writes ~/.config/mpv/scripts/saitenka.lua (backs up first)
-    saitenka uninstall-plugin    # removes it (backs up first)
+    saitenka uninstall-plugin    # backs up and removes recognized launchers
     ```
 
 !!! note "If another script owns the OSD"

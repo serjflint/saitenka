@@ -20,14 +20,16 @@ def install_plugin() -> int:  # pragma: no cover — thin CLI wrapper; plugin op
 
 
 def uninstall_plugin() -> int:  # pragma: no cover — thin CLI wrapper; plugin ops are unit-tested
-    """Remove the saitenka.lua mpv user-script (backs it up first)."""
+    """Back up and remove a recognized saitenka.lua launcher."""
     from saitenka.app.plugin import uninstall_plugin as do_uninstall
 
-    backup = do_uninstall()
+    try:
+        backup = do_uninstall()
+    except OSError as error:
+        print(f"Launcher removal incomplete: {error}", file=sys.stderr)
+        return 1
     if backup is None:
-        print("saitenka.lua was not installed — nothing to do")
-    else:
-        print(f"removed saitenka.lua (backup at {backup})")
+        print("No installed copy of saitenka.lua removed")
     return 0
 
 
@@ -158,23 +160,23 @@ def uninstall(
     ] = False,
     keep_dicts: Annotated[
         bool,
-        cyclopts.Parameter(
-            negative=(), help="keep the (expensive) dictionary DB; remove everything else"
-        ),
+        cyclopts.Parameter(negative=(), help="preserve the dictionary database"),
     ] = False,
 ) -> int:  # pragma: no cover — thin CLI wrapper; the removal logic is unit-tested in test_lifecycle
-    """Delete saitenka's config, dictionaries, cache/logs, crash reports and mpv plugin. Leaves mpv and
-    ffmpeg installed. Does NOT remove the saitenka binary itself — the last line tells you how."""
+    """Close sessions and stop other writers first. Remove recognized Saitenka files, prune empty
+    default app directories and report leftovers. Leaves mpv and ffmpeg installed. Does NOT
+    remove the saitenka binary itself — the last line tells you how."""
     from saitenka.app import prompt
     from saitenka.app.lifecycle import uninstall as do_uninstall
 
     confirm = (lambda _p: True) if yes else prompt.confirm
-    removed = do_uninstall(confirm, keep_dicts=keep_dicts)
+    try:
+        removed = do_uninstall(confirm, keep_dicts=keep_dicts)
+    except OSError as error:
+        print(f"Uninstall incomplete, some files may already be removed: {error}", file=sys.stderr)
+        return 1
     if not removed:
-        print("nothing removed (no saitenka data found, or cancelled)")
-    else:
-        for d in removed:
-            print(f"  removed {d}")
+        print("Nothing removed.")
     print("mpv / ffmpeg left untouched.")
     print("To remove the app itself:  uv tool uninstall saitenka")
     return 0

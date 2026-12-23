@@ -1,21 +1,13 @@
-"""Non-destructive reinstall + destructive uninstall of saitenka's OWN footprint.
-
-Two operations the CLI wraps:
-
-* **reinstall** — ``uv tool install --reinstall`` *replaces* the extras set, so a bare
-  ``saitenka`` silently drops ``[full]``/``[deinflect]`` (the friend lost the deinflect add-on
-  this way). We detect the currently-installed extras from importable marker packages and reinstall
-  WITH them — non-destructive.
-* **uninstall** — remove saitenka's config / dict DB / cache (logs, telemetry) / crash reports and the
-  mpv plugin. NEVER touches mpv or ffmpeg: those are shared tools the user installed themselves, so a
-  full uninstall of saitenka must leave them working.
-"""
+"""Preserve installation intent and remove only identifiable Saitenka files."""
 
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 from typing import TYPE_CHECKING
+
+from saitenka.app.paths import entry_present
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -127,42 +119,194 @@ def handoff_script(attempts: list[list[str]], pid: int) -> str:
     )
 
 
-def uninstall_targets(*, keep_dicts: bool = False) -> list[Path]:
-    """saitenka's OWN dirs to delete — config, data (dict DB), cache (logs/telemetry), crash reports —
-    de-duplicated by resolved path, existing only. ``keep_dicts`` preserves the data dir (the expensive
-    dictionary DB) even when it coincides with another dir. mpv/ffmpeg live nowhere in here."""
-    from saitenka.app.crashlog import crash_dir
-    from saitenka.app.paths import cache_dir, config_dir, data_dir
+def _owned_database(path: Path, application_id: int) -> bool:
+    import sqlite3
+    from contextlib import closing
 
-    keep = {data_dir().resolve()} if keep_dicts else set()
-    out: list[Path] = []
-    seen: set[Path] = set()
-    for d in (config_dir(), data_dir(), cache_dir(), crash_dir()):
-        rp = d.resolve()
-        if rp in keep or rp in seen or not d.exists():
+    if path.is_symlink() or not path.is_file():
+        return False
+    # Keep sidecars with their database. An idle connection can have no sidecar.
+    if any(
+        entry_present(path.with_name(path.name + suffix)) for suffix in ("-wal", "-shm", "-journal")
+    ):
+        return False
+    try:
+        uri = path.absolute().as_uri() + "?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            return conn.execute("PRAGMA application_id").fetchone()[0] == application_id
+    except sqlite3.Error:
+        return False
+
+
+def _owned_config(path: Path) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    from saitenka.app.init_wizard import CONFIG_HEADER
+
+    try:
+        with path.open("rb") as stream:
+            return stream.readline(128).rstrip(b"\r\n") == CONFIG_HEADER.encode()
+    except OSError:
+        return False
+
+
+def _owned_files(*, keep_dicts: bool) -> list[Path]:
+    from saitenka_dict.schema import APPLICATION_ID as DICTIONARY_ID
+
+    from saitenka.app.config import config_path
+    from saitenka.app.crashlog import crash_dir, owned_reports
+    from saitenka.app.paths import cache_dir, data_dir
+    from saitenka.sqlite_pool import APPLICATION_ID
+
+    data, cache = data_dir(), cache_dir()
+    stores = [
+        data / "backlog.sqlite",
+        data / "sessions.sqlite",
+        data / "mined.sqlite",
+        cache / "render-cache.sqlite",
+        cache / "mask-atlas.sqlite",
+    ]
+    files = [p for p in stores if _owned_database(p, APPLICATION_ID)]
+    dictionary = data / "dictionaries.sqlite"
+    if not keep_dicts and _owned_database(dictionary, DICTIONARY_ID):
+        files.append(dictionary)
+    cfg = config_path()
+    if _owned_config(cfg):
+        files.append(cfg)
+    files.extend(owned_reports(crash_dir()))
+    return files
+
+
+def _protected_roots(roots: set[Path], route: Path | None) -> set[Path]:
+    from saitenka.app.paths import expand
+
+    overrides = {
+        expand(value)
+        for key in ("SAITENKA_HOME", "SAITENKA_DATA_DIR", "SAITENKA_CACHE_DIR")
+        if (value := os.environ.get(key))
+    }
+    protected = {path.resolve() for path in overrides}
+    protected.update(root.resolve() for root in roots if root.is_symlink() or root.is_junction())
+    if route is not None:
+        protected.add(route.parent.resolve())
+        overrides.add(route)
+    # A symlink or '..' may traverse an empty directory absent from the resolved path.
+    if any(path.absolute() != path.resolve() for path in overrides):
+        protected.update(root.resolve() for root in roots)
+    return protected
+
+
+def _protected_directory(root: Path, protected: set[Path]) -> bool:
+    resolved = root.resolve()
+    return any(
+        resolved.is_relative_to(parent) or (parent.is_dir() and root.samefile(parent))
+        for parent in protected
+    )
+
+
+def _prune_empty(roots: set[Path], route: Path | None, report: Callable[[str], None]) -> list[Path]:
+    protected = _protected_roots(roots, route)
+    removed = []
+    for root in sorted(roots, key=lambda p: len(p.parts), reverse=True):
+        if not root.is_dir():
             continue
-        seen.add(rp)
-        out.append(d)
-    return out
+        if _protected_directory(root, protected) or any(root.iterdir()):
+            report(f"Retained {root} (review remaining files manually)")
+        else:
+            root.rmdir()
+            report(f"Removed {root}")
+            removed.append(root)
+    return removed
+
+
+def _installed_scripts(report: Callable[[str], None]) -> list[Path]:
+    from saitenka.app import plugin
+
+    scripts: list[Path] = []
+    for directory in plugin.all_scripts_dirs():
+        path = directory / plugin.LUA_NAME
+        if not entry_present(path):
+            continue
+        if not plugin.is_installed_script(path):
+            report(f"Unrecognized script retained: {path}")
+            continue
+        if not any(path.parent.samefile(other.parent) for other in scripts):
+            scripts.append(path)
+    return scripts
+
+
+def _identity(path: Path) -> tuple[Path, int, int, int] | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return path.resolve(), info.st_dev, info.st_ino, info.st_mtime_ns
+
+
+def _remove_targets(
+    files: list[Path],
+    scripts: list[Path],
+    identities: dict[Path, tuple[Path, int, int, int] | None],
+    *,
+    route: Path | None,
+    report: Callable[[str], None],
+) -> None:
+    from saitenka.app import plugin
+
+    # A recognized file can replace another while the prompt is open.
+    current = set(_owned_files(keep_dicts=route is not None))
+    if (
+        not current.issuperset(files)
+        or any(not plugin.is_installed_script(p) for p in scripts)
+        or any(_identity(p) != identity for p, identity in identities.items())
+    ):
+        raise OSError("Uninstall targets changed during confirmation")
+
+    def check(path: Path) -> None:
+        if _identity(path) != identities[path] or (
+            route is not None and _identity(route) != identities[route]
+        ):
+            raise OSError("Uninstall targets changed before removal")
+
+    for script in scripts:
+        plugin.uninstall_plugin(script.parent, before_remove=check, report=report)
+    for path in files:
+        check(path)
+        path.unlink()
+        report(f"Removed {path}")
 
 
 def uninstall(
-    confirm: Confirm, *, keep_dicts: bool = False, remove_plugin: bool = True
+    confirm: Confirm,
+    *,
+    keep_dicts: bool = False,
+    remove_plugin: bool = True,
+    report: Callable[[str], None] = print,
 ) -> list[Path]:
-    """Delete saitenka's data (confirm-gated) and remove the mpv plugin; return what was deleted. Leaves
-    mpv/ffmpeg installed. The plugin removal only touches OUR ``saitenka.lua``, never mpv itself."""
-    if remove_plugin:
-        from saitenka.app.plugin import uninstall_plugin
+    """Remove only recognized files. Never recursively delete a configured directory."""
+    from saitenka.app.config import config_path
+    from saitenka.app.crashlog import crash_dir
+    from saitenka.app.paths import cache_dir, config_dir, data_dir
 
-        try:
-            uninstall_plugin()  # removes only saitenka.lua (backs it up) — mpv keeps working
-        except OSError:
-            pass
-    targets = uninstall_targets(keep_dicts=keep_dicts)
-    if not targets:
+    roots = {config_dir(), data_dir(), cache_dir(), crash_dir()}
+    files = _owned_files(keep_dicts=keep_dicts)
+    scripts = _installed_scripts(report) if remove_plugin else []
+    route = data_dir() / "dictionaries.sqlite" if keep_dicts else None
+    if route is not None and route.exists():
+        files = [p for p in files if not p.samefile(route)]
+        scripts = [p for p in scripts if not p.samefile(route)]
+    paths = [*scripts, *files]
+    watched = {*paths, *roots}
+    if route is not None:
+        watched.add(route)
+    identities = {p: _identity(p) for p in watched}
+    if not confirm(
+        "Close Saitenka sessions first. Remove Saitenka files and empty app directories?\n"
+        + "\n".join(map(str, [*paths, *roots]))
+    ):
         return []
-    if not confirm(f"Delete saitenka's data ({len(targets)} dir(s))? mpv/ffmpeg stay installed"):
-        return []
-    for d in targets:
-        shutil.rmtree(d, ignore_errors=True)
-    return targets
+    _remove_targets(files, scripts, identities, route=route, report=report)
+    cfg = config_path()
+    if entry_present(cfg):
+        report(f"Retained configuration: {cfg}")
+    return paths + _prune_empty(roots, route, report)

@@ -16,6 +16,7 @@ from __future__ import annotations
 import faulthandler
 import platform
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
 
 _LOG_TAIL = 60  # lines of the overlay log to attach as context
 _KEEP = 20  # cap stored crash reports (retention)
+_REPORT_HEADER = "Saitenka crash report v1\n"
 _SECRET_FLAGS = {"--jimaku-key", "--jimaku_key"}
 
 _installed = False
@@ -94,7 +96,6 @@ def write_report(kind: str, tb_text: str, thread: str | None = None) -> Path:
     d = crash_dir()
     d.mkdir(parents=True, exist_ok=True)
     ts = time.strftime("%Y%m%d-%H%M%S")
-    path = d / f"crash-{ts}{('-' + thread) if thread else ''}.log"
     header = [
         f"saitenka {__version__} — crash ({kind})",
         f"time: {time.strftime('%Y-%m-%d %H:%M:%S %z')}",
@@ -116,14 +117,34 @@ def write_report(kind: str, tb_text: str, thread: str | None = None) -> Path:
         + "\n"
     )
     # Redact the WHOLE report (secrets + home/username in tracebacks/paths) — it may be shared as-is.
-    path.write_text(redact(body), encoding="utf-8", newline="\n")
-    _prune(d)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        newline="\n",
+        dir=d,
+        prefix=f"crash-{ts}-{time.time_ns()}-",
+        suffix=".log",
+        delete=False,
+    ) as stream:
+        stream.write(_REPORT_HEADER + redact(body))
+        path = d / stream.name
+    for stale in sorted(owned_reports(d))[:-_KEEP]:
+        stale.unlink(missing_ok=True)
     return path
 
 
-def _prune(d: Path) -> None:
-    for stale in sorted(d.glob("crash-*.log"))[:-_KEEP]:
-        stale.unlink(missing_ok=True)
+def owned_reports(directory: Path) -> list[Path]:
+    reports = []
+    for path in directory.glob("crash-*.log"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            with path.open("rb") as stream:
+                if stream.readline(128) == _REPORT_HEADER.encode():
+                    reports.append(path)
+        except OSError:
+            continue
+    return reports
 
 
 def _notify(path: Path) -> None:  # pragma: no cover — stderr side effect

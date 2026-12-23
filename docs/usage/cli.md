@@ -59,8 +59,8 @@ Saitenka in-mpv overlay: JP subs with FSRS coloring, hover → multi-dict toolti
 * [`subtitle-report`](#saitenka-subtitle-report): Explain native subtitle geometry and pixel-ownership decisions from a report bundle.
 * [`telemetry`](#saitenka-telemetry): Turn runtime telemetry on or off without hand-editing overlay.toml.
 * [`trace-report`](#saitenka-trace-report): Explain startup readiness and cue-annotation latency from a report bundle.
-* [`uninstall`](#saitenka-uninstall): Delete saitenka's config, dictionaries, cache/logs, crash reports and mpv plugin. Leaves mpv and ffmpeg installed. Does NOT remove the saitenka binary itself — the last line tells you how.
-* [`uninstall-plugin`](#saitenka-uninstall-plugin): Remove the saitenka.lua mpv user-script (backs it up first).
+* [`uninstall`](#saitenka-uninstall): Close sessions and stop other writers first. Remove recognized Saitenka files, prune empty default app directories and report leftovers. Leaves mpv and ffmpeg installed. Does NOT remove the saitenka binary itself — the last line tells you how.
+* [`uninstall-plugin`](#saitenka-uninstall-plugin): Back up and remove a recognized saitenka.lua launcher.
 * [`update`](#saitenka-update): Update saitenka to the latest, keeping your extras (wraps ``uv tool upgrade``, which preserves the recorded extras/constraints). On Windows a running tool can't replace its own venv, so this prints the command to run in a fresh shell; ``--now`` hands off to a detached updater that waits for this process to exit. To CHANGE extras or install from GitHub, use ``reinstall`` instead.
 
 **Parameters**:
@@ -483,7 +483,7 @@ Install the saitenka.lua mpv user-script (plugin mode).
 saitenka uninstall-plugin
 ```
 
-Remove the saitenka.lua mpv user-script (backs it up first).
+Back up and remove a recognized saitenka.lua launcher.
 
 ## saitenka update
 
@@ -518,12 +518,12 @@ Reinstall to CHANGE your extras or source, preserving what's installed. A bare `
 saitenka uninstall [OPTIONS]
 ```
 
-Delete saitenka's config, dictionaries, cache/logs, crash reports and mpv plugin. Leaves mpv and ffmpeg installed. Does NOT remove the saitenka binary itself — the last line tells you how.
+Close sessions and stop other writers first. Remove recognized Saitenka files, prune empty default app directories and report leftovers. Leaves mpv and ffmpeg installed. Does NOT remove the saitenka binary itself — the last line tells you how.
 
 **Parameters**:
 
 * `--yes`: don't prompt; delete without confirming  *[default: False]*
-* `--keep-dicts`: keep the (expensive) dictionary DB; remove everything else  *[default: False]*
+* `--keep-dicts`: preserve the dictionary database  *[default: False]*
 
 ## saitenka setup
 

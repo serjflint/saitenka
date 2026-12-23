@@ -128,6 +128,24 @@ Each of these has full detail in the [CLI reference](../usage/cli.md) — the es
 | `saitenka reinstall` | Reinstall to change the extras or the source (`--yes` skips the prompt). |
 | `saitenka doctor` | Diagnose the whole environment: mpv/ffmpeg, config, AnkiConnect, imported dictionaries, recent errors. |
 | `saitenka report` | Bundle allowlisted diagnostic metadata locally; raw detail requires explicit opt-in. |
+| `saitenka uninstall` | Remove recognized app files and back up recognized mpv launchers before removal. |
+
+Close all sessions and stop imports and other writers before uninstalling. An idle database
+can still be open. Pass `--keep-dicts` on the command line to retain dictionaries even with
+`--yes`. If the configuration cannot be parsed, only command-line options apply.
+The separate `uninstall-plugin` command backs up and removes recognized launchers without prompting.
+
+Uninstall recognizes installed launchers even if the path inside `SAITENKA_BIN = [[...]]`
+has changed. Other edits, including changing the quoting, can leave a custom
+`saitenka.lua` that still starts the overlay.
+
+Empty default app directories can be removed even when no files match. Directories set
+with `SAITENKA_HOME`, `SAITENKA_DATA_DIR` or `SAITENKA_CACHE_DIR` are retained.
+
+Review the reported paths. Uninstall leaves backups, `overlay.log`, `faulthandler.log`,
+`jimaku.key` and OS keyring entries in place. Older unmarked files and databases with
+SQLite sidecars (`-wal`, `-shm`, `-journal`) can also remain, even after a session closes.
+To remove the executable too, run `uv tool uninstall saitenka` last.
 
 ## Troubleshooting
 

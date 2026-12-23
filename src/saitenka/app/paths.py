@@ -113,6 +113,35 @@ def atomic_write_text(
     return p
 
 
+def entry_present(path: Path) -> bool:
+    """Count dangling links and propagate access errors during removal."""
+    try:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def write_backup(source: Path, directory: Path, timestamp: str) -> Path:
+    """Copy the original bytes into an exclusively created backup."""
+    data = source.read_bytes()
+    directory = long_path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    fd, filename = tempfile.mkstemp(
+        dir=directory, prefix=f"{source.name}.{timestamp}.", suffix=".bak"
+    )
+    backup = Path(filename)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        backup.unlink(missing_ok=True)
+        raise
+    return backup
+
+
 def _pick(env_var: str, native: Path, legacy: Path) -> Path:
     """env override > (legacy if it already exists, else native). The legacy check keeps existing
     installs in place; a fresh install (neither exists) gets the idiomatic native dir.

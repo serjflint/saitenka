@@ -18,7 +18,7 @@ from saitenka_dict.archive import (
 from saitenka_dict.media import normalize_glossary
 from saitenka_dict.metadata import parse_frequency
 from saitenka_dict.models import Capability, DictionaryInfo
-from saitenka_dict.schema import SCHEMA_VERSION, ensure_schema
+from saitenka_dict.schema import APPLICATION_ID, SCHEMA_VERSION, ensure_schema
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -141,8 +141,17 @@ class DictionaryDatabase:
 
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        created = False
+        if str(self.path) != ":memory:":
+            try:
+                self.path.touch(mode=0o600, exist_ok=False)
+                created = True
+            except FileExistsError:
+                pass
         connection = sqlite3.connect(self.path)
         try:
+            if created:
+                connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
             ensure_schema(connection)
         finally:
             connection.close()

@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 # The default config a fresh install starts from (what `init`/`setup` propose writing). One template,
 # shared by both wizards — edit a starter value here, not in two places.
 DEFAULT_CONFIG = {"slang": "ja,jpn,jp", "tip_height": 0.4}
+CONFIG_HEADER = "# Created by Saitenka"
 
 Confirm = Callable[[str], bool]
 
@@ -87,11 +88,9 @@ def backup_existing(dest: Path) -> Path | None:
     if not dest.exists():
         return None
     ts = time.strftime("%Y%m%d-%H%M%S")
-    backup = dest.with_name(f"{dest.name}.{ts}.bak")
-    from saitenka.app.paths import atomic_write_text
+    from saitenka.app.paths import write_backup
 
-    atomic_write_text(backup, dest.read_text(encoding="utf-8"))
-    return backup
+    return write_backup(dest, dest.parent, ts)
 
 
 def _merge_into(doc, data: dict) -> None:
@@ -133,7 +132,10 @@ def write_config(
     if not confirm(f"Write config to {dest}?"):
         return None
     backup = backup_existing(dest)
-    doc = tomlkit.parse(dest.read_text(encoding="utf-8")) if dest.exists() else tomlkit.document()
+    if dest.exists():
+        doc = tomlkit.parse(dest.read_text(encoding="utf-8"))
+    else:
+        doc = tomlkit.parse(CONFIG_HEADER + "\n")
     for path in remove:
         _remove_path(doc, path)
     _merge_into(doc, proposal)

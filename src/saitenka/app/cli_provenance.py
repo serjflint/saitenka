@@ -22,7 +22,29 @@ class DiagnosticApp(cyclopts.App):
 
 class DiagnosticToml(cyclopts.config.Toml):
     def __call__(self, app, commands, arguments):
-        super().__call__(app, commands, arguments)
+        import logging
+        import tomllib
+
+        from cyclopts.exceptions import CycloptsError
+
+        try:
+            super().__call__(app, commands, arguments)
+        except CycloptsError as error:
+            if commands not in {("uninstall",), ("uninstall-plugin",)} or not isinstance(
+                error.__cause__, (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError)
+            ):
+                raise
+            logging.getLogger(__name__).warning(
+                "Cannot read configuration. Using command-line options only."
+            )
+            return
+        for argument in arguments:
+            if commands == ("uninstall",) and argument.field_info.name == "yes":
+                # Consent belongs to this invocation, even when TOML supplies other defaults.
+                argument.tokens[:] = [t for t in argument.tokens if t.source == "cli"]
+        self._record_sources(arguments)
+
+    def _record_sources(self, arguments):
         active = _active.get()
         if active is None:
             return

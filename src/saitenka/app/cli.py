@@ -90,12 +90,16 @@ def _harden_runtime() -> None:  # pragma: no cover
 def main() -> None:  # pragma: no cover
     try:
         _ensure_free_threaded()
-        _setup_logging()
+        # Opening the log and crash files would recreate the cache during removal.
+        removing = sys.argv[1:2] in (["uninstall"], ["uninstall-plugin"])
+        if not removing:
+            _setup_logging()
         _harden_runtime()
         from saitenka.app.crashlog import install as install_crash_handlers
         from saitenka.app.signals import install as install_shutdown_signals
 
-        install_crash_handlers()
+        if not removing:
+            install_crash_handlers()
         install_shutdown_signals()
         override = _argv_config_override(sys.argv[1:])
         if override:
