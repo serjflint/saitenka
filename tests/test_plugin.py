@@ -182,6 +182,17 @@ def test_the_baked_binary_is_the_one_asking_not_the_one_on_path(tmp_path, monkey
     assert plugin.resolve_overlay_bin() == str(running / "saitenka")
 
 
+def test_windows_launcher_prefers_sibling_exe(tmp_path, monkeypatch):
+    from saitenka.app import plugin
+
+    exe = tmp_path / "saitenka.exe"
+    exe.touch()
+    monkeypatch.setattr(plugin.sys, "platform", "win32")
+    monkeypatch.setattr(plugin.sys, "executable", str(tmp_path / "python.exe"))
+    monkeypatch.setattr(plugin.shutil, "which", lambda _: "other")
+    assert plugin.resolve_overlay_bin() == str(exe)
+
+
 def test_an_interpreter_with_no_console_script_still_falls_back_to_path(tmp_path, monkeypatch):
     """The negative control: `python -m saitenka` from a bare venv has no script beside it, and a
     PATH answer is better than baking a bare name a Finder-launched mpv cannot resolve."""

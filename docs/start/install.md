@@ -88,11 +88,11 @@ The wizard is **confirm-first and resumable** — it shows what it will do, and 
 interruption picks up where it left off. In one pass it:
 
 - installs **mpv + ffmpeg** (or prints your distro's install command);
-- runs [`doctor`](../usage/cli.md) to check the environment;
 - writes your `overlay.toml` config;
 - imports any dictionaries it's pointed at;
 - installs the **auto-start mpv plugin** (`saitenka.lua`), so opening any video in mpv attaches the
-  overlay with no extra command.
+  overlay with no extra command;
+- runs [`doctor`](../usage/cli.md) to check the resulting installation.
 
 !!! tip "Re-run it any time"
     `saitenka setup` is safe to run again to repair mpv/ffmpeg, refresh the config, or reinstall the

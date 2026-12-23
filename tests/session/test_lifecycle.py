@@ -600,3 +600,38 @@ def test_launcher_survives_backup_directory_sync_failure(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="directory sync failed"):
         plugin.uninstall_plugin(scripts)
     assert launcher.read_bytes() == original
+
+
+def test_reinstall_preserves_native_extras(monkeypatch):
+    modules = {"resvg_py", "taffylite", "libasslite", "libasslite_bundle"}
+    monkeypatch.setattr(
+        lc.importlib.util, "find_spec", lambda name: True if name in modules else None
+    )
+    assert set(lc.detect_extras()) == {
+        "images",
+        "layout-engine",
+        "subtitle-geometry",
+        "subtitle-geometry-bundle",
+    }
+
+
+def test_reinstall_prefers_recorded_request_to_imports(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    (tmp_path / "uv-receipt.toml").write_text(
+        '[tool]\nrequirements = [{name="saitenka", extras=["full", "linux-keyring"]}]'
+    )
+    monkeypatch.setattr(lc.importlib.util, "find_spec", lambda _: None)
+    for command in lc.reinstall_attempts(lc.detect_extras()):
+        assert command[-1].startswith("saitenka[full,linux-keyring]")
+
+
+def test_receiptless_linux_reinstall_keeps_optional_keyring(monkeypatch, tmp_path):
+    monkeypatch.setattr(lc.sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc.sys, "version_info", (3, 15))
+    monkeypatch.setattr(
+        lc.importlib.util, "find_spec", lambda name: True if name == "keyring" else None
+    )
+    assert lc.detect_extras() == ["linux-keyring"]

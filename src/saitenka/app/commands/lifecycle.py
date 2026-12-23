@@ -191,8 +191,8 @@ def setup(
         bool, cyclopts.Parameter(negative=(), help="show what would happen, change nothing")
     ] = False,
 ) -> int:  # pragma: no cover — thin CLI wrapper; the wizard steps are unit-tested
-    """One-command setup (alias: ``install``): inventory → install mpv+ffmpeg → doctor → init →
-    import → plugin. Re-run any time to reconfigure — it's resumable and confirm-first."""
+    """One-command setup (alias: ``install``): inventory → install mpv+ffmpeg → init →
+    import → plugin → doctor. Re-run any time to reconfigure — it's resumable and confirm-first."""
     from saitenka.app.setup_wizard import run_setup
 
     return run_setup(yes=yes, dry_run=dry_run)

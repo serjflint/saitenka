@@ -54,7 +54,7 @@ Saitenka in-mpv overlay: JP subs with FSRS coloring, hover → multi-dict toolti
 * [`report`](#saitenka-report): Bundle the latest session's sanitized log and trace. Raw detail is opt-in; nothing is uploaded.
 * [`run`](#saitenka-run): Play a video with Japanese subs; hover a word → Yomitan-like dictionary tooltip in mpv.
 * [`set-jimaku-key`](#saitenka-set-jimaku-key): Store your jimaku.cc API key where a plugin-mode (GUI-launched) mpv can read it.
-* [`setup`](#saitenka-setup): One-command setup (alias: ``install``): inventory → install mpv+ffmpeg → doctor → init → import → plugin. Re-run any time to reconfigure — it's resumable and confirm-first.
+* [`setup`](#saitenka-setup): One-command setup (alias: ``install``): inventory → install mpv+ffmpeg → init → import → plugin → doctor. Re-run any time to reconfigure — it's resumable and confirm-first.
 * [`stats`](#saitenka-stats): Show local immersion-session history.
 * [`subtitle-report`](#saitenka-subtitle-report): Explain native subtitle geometry and pixel-ownership decisions from a report bundle.
 * [`telemetry`](#saitenka-telemetry): Turn runtime telemetry on or off without hand-editing overlay.toml.
@@ -444,7 +444,7 @@ saitenka set-jimaku-key [OPTIONS] [ARGS]
 Store your jimaku.cc API key where a plugin-mode (GUI-launched) mpv can read it.
 
 Uses the OS keyring when available, else an owner-only file beside overlay.toml (force the file with
-``--file``). Either beats a shell env var, which a GUI-launched mpv can't see. Get a free key at
+``--file``). A visible JIMAKU_API_KEY environment variable overrides both. Get a free key at
 https://jimaku.cc/account (API docs: https://jimaku.cc/api/docs).
 
 Windows paste tip: the hidden prompt does NOT accept Ctrl+V (it captures one control char), so a
@@ -531,7 +531,7 @@ Close sessions and stop other writers first. Remove recognized Saitenka files, p
 saitenka setup [OPTIONS]
 ```
 
-One-command setup (alias: ``install``): inventory → install mpv+ffmpeg → doctor → init → import → plugin. Re-run any time to reconfigure — it's resumable and confirm-first.
+One-command setup (alias: ``install``): inventory → install mpv+ffmpeg → init → import → plugin → doctor. Re-run any time to reconfigure — it's resumable and confirm-first.
 
 **Parameters**:
 

@@ -41,6 +41,7 @@ def test_discover_respects_config_mpv_path(monkeypatch, tmp_path):
     monkeypatch.setattr(discover.shutil, "which", lambda _name: "/usr/local/bin/mpv")
 
     assert discover.find_mpv(config_path=str(config)) == str(config)
+    assert discover.find_mpv(config_path=1) == str(env)
     assert discover.find_mpv() == str(env)
     monkeypatch.delenv("SAITENKA_MPV_PATH")
     assert discover.find_mpv() == "/usr/local/bin/mpv"

@@ -182,7 +182,7 @@ def key_file_path() -> Path:
 def key_file_get() -> str | None:
     try:
         return key_file_path().read_text(encoding="utf-8").strip() or None
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
 
 

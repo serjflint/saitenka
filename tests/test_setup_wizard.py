@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from saitenka.app import setup_wizard as sw
 
 # --- package-manager selection ---------------------------------------------------------------
@@ -136,7 +138,17 @@ def test_do_install_continues_and_survives_a_failed_manager(monkeypatch):
     assert n == 1  # ffmpeg installed; the mpv failure was swallowed, not raised
 
 
-def test_full_wizard_resumable_skips_satisfied(monkeypatch):
+def test_setup_dry_run_stops_before_configuration(monkeypatch, capsys):
+    monkeypatch.setattr(sw, "_present", lambda _tool: True)
+    for step in ("_run_init", "_offer_anki", "_offer_import", "_offer_plugin", "_run_doctor"):
+        monkeypatch.setattr(sw, step, lambda *_: pytest.fail("dry run entered setup"))
+
+    assert sw.run_setup(yes=True, dry_run=True) == 0
+    assert "plugin" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_full_wizard_resumable_skips_satisfied(monkeypatch, status):
     """Everything already present → the wizard installs nothing and still reaches doctor/init."""
     monkeypatch.setattr(sw.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(sw, "_present", lambda _t: True)  # all tools present
@@ -146,7 +158,7 @@ def test_full_wizard_resumable_skips_satisfied(monkeypatch):
 
     def _fake_doctor():  # the wizard branches on the returned report's exit_code
         ran["doctor"] = True
-        return SimpleNamespace(exit_code=0)
+        return SimpleNamespace(exit_code=status)
 
     monkeypatch.setattr(sw, "_run_doctor", _fake_doctor)
     monkeypatch.setattr(
@@ -158,7 +170,7 @@ def test_full_wizard_resumable_skips_satisfied(monkeypatch):
     monkeypatch.setattr(sw, "_offer_import", lambda _confirm: None)
     monkeypatch.setattr(sw, "_offer_plugin", lambda _confirm: None)
     rc = sw.run_setup(yes=True, dry_run=False)
-    assert rc == 0
+    assert rc == status
     assert installs == []  # nothing to install
     assert ran["doctor"] and ran["init"]
 
@@ -283,3 +295,54 @@ def test_default_known_deck_prefers_mining_deck_over_largest():
     assert d(["Mine", "JP::Known"], {"Mine": 3, "JP::Known": 1}, prefer="Mine") == "JP::Known"
     # prefer that isn't an actual deck is ignored → falls through to the largest
     assert d(["Big", "Small"], {"Big": 9, "Small": 1}, prefer="Ghost") == "Big"
+
+
+def test_guided_remap_clears_skipped_field(tmp_path, monkeypatch):
+    from saitenka.app import anki, prompt
+    from saitenka.app.config import load_config
+    from saitenka.app.mining_config import mine_config_from
+
+    cfg = tmp_path / "overlay.toml"
+    cfg.write_text(
+        '[known]\nKeep = ["Word"]\n[mine]\ndeck = "Deck"\nmodel = "Custom"\nkey = "Ctrl+m"\n'
+        '[mine.fields]\nexpression = "Word" # keep me\nreading = "Original"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SAITENKA_CONFIG", str(cfg))
+
+    class FakeAnki:
+        def _call(self, action, **_params):
+            return {
+                "deckNames": ["Deck"],
+                "modelNames": ["Custom"],
+                "deckNamesAndIds": {},
+                "getDeckStats": {},
+                "modelFieldNames": ["Word", "Original"],
+            }[action]
+
+    monkeypatch.setattr(anki, "Anki", FakeAnki)
+    monkeypatch.setattr(anki, "anki_reachable", lambda: True)
+    monkeypatch.setattr(prompt, "autocomplete", lambda *_args, default: default)
+    monkeypatch.setattr(
+        prompt,
+        "select",
+        lambda label, _choices, default: "(skip)" if label.strip() == "reading?" else default,
+    )
+
+    sw._offer_anki(lambda question: "Configure" in question)
+
+    saved = load_config(cfg)
+    assert mine_config_from(saved["mine"]).fields == {"expression": "Word"}
+    assert "# keep me" in cfg.read_text()
+    assert saved["mine"]["key"] == "Ctrl+m"
+    assert saved["known"] == {"Keep": ["Word"]}
+
+
+def test_setup_respects_configured_mpv(tmp_path, monkeypatch):
+    from saitenka.mpvio import discover
+
+    cfg = tmp_path / "overlay.toml"
+    cfg.write_text('mpv_path = "/custom/mpv"')
+    monkeypatch.setenv("SAITENKA_CONFIG", str(cfg))
+    monkeypatch.setattr(discover, "find_mpv", lambda path=None: path)
+    assert sw.missing_tools(["mpv"]) == []

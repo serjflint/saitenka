@@ -5,13 +5,15 @@ from __future__ import annotations
 import importlib.util
 import os
 import shutil
+import sys
+import tomllib
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from saitenka.app.paths import entry_present
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     Confirm = Callable[[str], bool]
 
@@ -21,6 +23,10 @@ _EXTRA_PROBES = {
     "deinflect": "saitenka_deinflect",
     "telemetry": "opentelemetry",
     "jmdict": "jamdict",
+    "images": "resvg_py",
+    "layout-engine": "taffylite",
+    "subtitle-geometry": "libasslite",
+    "subtitle-geometry-bundle": "libasslite_bundle",
 }
 
 # The root project maps its local `deinflect/` source, so a git install carries the GPL add-on too
@@ -28,11 +34,30 @@ _EXTRA_PROBES = {
 _GIT_URL = "git+https://github.com/serjflint/saitenka.git"
 
 
+def _requested_extras() -> list[str] | None:
+    try:
+        with (Path(sys.prefix) / "uv-receipt.toml").open("rb") as stream:
+            requirements = tomllib.load(stream)["tool"]["requirements"]
+        for requirement in requirements:
+            if requirement["name"] == "saitenka":
+                extras = requirement.get("extras", [])
+                known = {*_EXTRA_PROBES, "minimal", "full", "linux-keyring"}
+                if isinstance(extras, list) and all(extra in known for extra in extras):
+                    return sorted(extras)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None
+
+
 def detect_extras() -> list[str]:
-    """The extras currently installed, inferred from their importable marker packages (sorted)."""
-    return sorted(
-        x for x, mod in _EXTRA_PROBES.items() if importlib.util.find_spec(mod) is not None
-    )
+    """Prefer uv's original request over potentially transitive imports."""
+    requested = _requested_extras()
+    if requested is not None:
+        return requested
+    probes = _EXTRA_PROBES
+    if sys.platform == "linux" and sys.version_info >= (3, 15):
+        probes = {**probes, "linux-keyring": "keyring"}
+    return sorted(x for x, mod in probes.items() if importlib.util.find_spec(mod) is not None)
 
 
 def _reinstall_command(extras: list[str], *, source: str, ref: str | None = None) -> list[str]:

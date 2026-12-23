@@ -35,7 +35,9 @@ def test_resolve_prefers_explicit(monkeypatch):
     assert jimaku.resolve_jimaku_key("cfgkey") == ("cfgkey", "config")
 
 
-def test_resolve_env_over_keychain(monkeypatch):
+def test_resolve_env_over_keychain(monkeypatch, tmp_path):
+    monkeypatch.setenv("SAITENKA_CONFIG", str(tmp_path / "overlay.toml"))
+    (tmp_path / "jimaku.key").write_bytes(b"\xff")
     monkeypatch.setenv("JIMAKU_API_KEY", "envkey")
     monkeypatch.setattr(jimaku, "keychain_get", lambda: "kckey")
     assert jimaku.resolve_jimaku_key() == ("envkey", "env")
@@ -308,3 +310,29 @@ def test_write_config_preserves_comments(tmp_path):
     assert "# header comment" in text and "# which key mines" in text  # comments survive
     assert 'key = "Ctrl+m"' in text  # unchanged key kept
     assert 'deck = "D"' in text  # new key added under [mine]
+
+
+def test_recovered_keychain_cannot_silently_shadow_verified_key(tmp_path, monkeypatch, capsys):
+    from saitenka.app.commands.configuration import set_jimaku_key
+
+    monkeypatch.setenv("SAITENKA_CONFIG", str(tmp_path / "overlay.toml"))
+    monkeypatch.delenv("SAITENKA_JIMAKU_KEYRING", raising=False)
+    monkeypatch.delenv("JIMAKU_API_KEY", raising=False)
+    monkeypatch.setattr(jimaku, "keychain_set", lambda _: False)
+    monkeypatch.setattr(jimaku, "keychain_get", lambda: "old-secret")
+    monkeypatch.setattr(jimaku, "verify_key", lambda _: ("ok", "accepted"))
+    status = set_jimaku_key("replacement-secret", verify=True)
+    output = capsys.readouterr()
+    assert status != 0 and "keychain" in output.err and "--file" in output.err
+    assert "secret" not in output.out + output.err
+
+
+def test_env_override_takes_precedence_even_with_file(tmp_path, monkeypatch, capsys):
+    from saitenka.app.commands.configuration import set_jimaku_key
+
+    monkeypatch.setenv("SAITENKA_CONFIG", str(tmp_path / "overlay.toml"))
+    monkeypatch.delenv("SAITENKA_JIMAKU_KEYRING", raising=False)
+    monkeypatch.setenv("JIMAKU_API_KEY", "old-secret")
+    assert set_jimaku_key("replacement-secret", file=True, verify=False) != 0
+    err = capsys.readouterr().err
+    assert "JIMAKU_API_KEY" in err and "--file" not in err and "secret" not in err

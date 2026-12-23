@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from saitenka.app import prompt
+from saitenka.app.config import load_config
 
 log = logging.getLogger(__name__)
 
@@ -59,7 +60,7 @@ def _present(tool: str) -> bool:
     from saitenka.mpvio.discover import find_mpv, find_tool
 
     if tool == "mpv":
-        return find_mpv() is not None
+        return find_mpv(load_config().get("mpv_path")) is not None
     if tool in {"ffmpeg", "ffprobe"}:
         return find_tool(tool) is not None
     return shutil.which(tool) is not None
@@ -191,9 +192,7 @@ def ensure_mpv_path(
     """Last resort when auto-detection failed: ask for mpv's path and persist it to ``overlay.toml``
     ``mpv_path`` (``find_mpv`` checks that first, so it sticks). Non-interactive (plugin/attach spawns
     us with no console) → print a hint instead of hanging on ``input``."""
-    from saitenka.mpvio.discover import find_mpv
-
-    if find_mpv() is not None:
+    if _present("mpv"):
         return None
     if not sys.stdin.isatty():
         print(
@@ -237,7 +236,7 @@ def _run_init(confirm: Confirm) -> None:  # pragma: no cover — thin glue over 
     )
     from saitenka.mpvio.discover import find_mpv
 
-    mpv = find_mpv()
+    mpv = find_mpv(load_config().get("mpv_path"))
     print(f"  mpv: {mpv or 'not found'}")
     proposal = dict(DEFAULT_CONFIG)
     print(dumps_toml(proposal))
@@ -365,7 +364,10 @@ def _offer_anki(confirm: Confirm) -> None:  # pragma: no cover — interactive, 
         card_kind=mine_kind,
         fields=mine_fields,
     )
-    write_config({**cfg, **frag}, confirm=lambda _p: True)
+    old_fields = cur.get("fields")
+    stale = old_fields.keys() - mine_fields if mine_fields and isinstance(old_fields, dict) else ()
+    remove = tuple(("mine", "fields", k) for k in stale)
+    write_config({**cfg, **frag}, confirm=lambda _p: True, remove=remove)
     print("  Anki config written.")
 
 
@@ -473,7 +475,7 @@ def _offer_plugin(confirm: Confirm) -> None:  # pragma: no cover — thin glue o
 
 
 def run_setup(*, yes: bool, dry_run: bool) -> int:
-    """Full wizard: inventory → install → doctor → init → import → plugin."""
+    """Full wizard: inventory → install → init → import → plugin → doctor."""
     confirm: Confirm = (lambda _p: True) if yes else prompt.confirm
     print("saitenka setup")
 
@@ -489,6 +491,12 @@ def run_setup(*, yes: bool, dry_run: bool) -> int:
         do_install(list(INSTALL_TOOLS), dry_run=dry_run, confirm=confirm)
         if not dry_run:
             ensure_mpv_path(confirm)  # still no mpv? ask for its path + persist to mpv_path
+
+    if dry_run:
+        print(
+            "Would configure Saitenka and offer Anki, dictionary import and the mpv plugin, then run doctor."
+        )
+        return 0
 
     print("\nConfig:")
     _run_init(confirm)
@@ -509,4 +517,4 @@ def run_setup(*, yes: bool, dry_run: bool) -> int:
             "\nSetup finished with problems (see [x]/! above). Fix them, re-run `saitenka doctor`,"
             " or send `saitenka report` if you need help."
         )
-    return 0
+    return report.exit_code

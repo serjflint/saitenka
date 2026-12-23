@@ -19,7 +19,6 @@ from __future__ import annotations
 import importlib
 import json
 import re
-import shutil
 import subprocess
 import sys
 import sysconfig
@@ -154,11 +153,14 @@ def check_mpv() -> Check:
 
 
 def check_ffmpeg() -> Check:
-    if not shutil.which("ffmpeg"):
+    from saitenka.mpvio.discover import find_tool
+
+    ffmpeg = find_tool("ffmpeg")
+    if not ffmpeg:
         return Check(
             "ffmpeg", "fail", "ffmpeg not found on PATH (needed for mined-clip audio/frames)"
         )
-    out = _run("ffmpeg", "-hide_banner", "-encoders")
+    out = _run(ffmpeg, "-hide_banner", "-encoders")
     if not re.search(r"^\s*\S*\s+aac\b", out, re.MULTILINE):
         return Check(
             "ffmpeg", "warn", "ffmpeg present but no aac encoder — mined SentenceAudio won't encode"
@@ -220,7 +222,7 @@ def check_config() -> Check:
     try:
         with p.open("rb") as stream:
             tomllib.load(stream)
-    except (OSError, tomllib.TOMLDecodeError) as e:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
         return Check(
             "config",
             "fail",
@@ -363,22 +365,24 @@ def check_profiles() -> list[Check]:
     """Validate every configured reading profile (#254 W5): its tokenizer is registered, its language
     codes are well-formed, and its scoped dictionary titles are actually imported — plus a dangling
     ``active_profile`` selector. A single-profile (JP default) config yields one info line."""
-    from saitenka.app.profiles import profile_names
+    from saitenka.app.profiles import profile_exists, profile_names
 
     cfg = load_config()
     named = profile_names(cfg)
-    active = cfg.get("active_profile") or ""
+    active = cfg.get("active_profile")
     checks: list[Check] = []
-    if active and active not in named:
+    if not profile_exists(cfg, active):
         checks.append(
             Check(
                 "profile",
                 "warn",
-                f"active_profile={active!r} names no [profiles.*] — using default",
+                f"active_profile={active!r} names no [profiles.*] — mining disabled",
             )
         )
     if not named and not isinstance(cfg.get("profile"), dict):
-        return [Check("profile", "ok", "single default profile (jp→en, unidic)", info=True)]
+        return checks or [
+            Check("profile", "ok", "single default profile (jp→en, unidic)", info=True)
+        ]
 
     db = _open_dict_db_or_none()
     # The base default (resolved without active_profile) then each named overlay — the switcher's cycle.
@@ -874,15 +878,26 @@ def check_plugin() -> Check:
       or a baked path that no longer exists — both fixed by re-running ``install-plugin``."""
     from saitenka.app.plugin import LUA_NAME, all_scripts_dirs
 
-    # Check every scripts dir (mpv + mpv.net on Windows); report on the first installed copy.
-    dest = next((d / LUA_NAME for d in all_scripts_dirs() if (d / LUA_NAME).exists()), None)
-    if dest is None:
+    copies = [d / LUA_NAME for d in all_scripts_dirs() if (d / LUA_NAME).exists()]
+    if not copies:
         return Check(
             "plugin", "ok", "mpv plugin not installed (optional — `install-plugin` for auto-start)"
         )
+    checks = [_check_script(dest) for dest in copies]
+    status = max(checks, key=lambda check: ("ok", "warn", "fail").index(check.status)).status
+    return Check(
+        "plugin",
+        status,
+        " | ".join(f"{path}: {check.detail}" for path, check in zip(copies, checks, strict=True)),
+    )
+
+
+def _check_script(dest: Path) -> Check:
+    from saitenka.app.plugin import LUA_NAME
+
     try:
         installed = dest.read_text(encoding="utf-8")
-    except OSError as e:  # pragma: no cover
+    except (OSError, UnicodeError) as e:  # pragma: no cover
         return Check("plugin", "warn", f"couldn't read {dest}: {e}")
     if "'--attach'" in installed or "'attach'" not in installed:
         return Check(

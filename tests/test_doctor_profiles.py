@@ -72,3 +72,10 @@ def test_healthy_named_profile_is_info(monkeypatch):
     french = next(c for c in doctor.check_profiles() if c.detail.startswith("french"))
     assert french.status == "ok" and french.info
     assert "fr→en [latin]" in french.detail
+
+
+def test_false_profile_selector_warns_that_mining_is_disabled(monkeypatch):
+    monkeypatch.setattr(doctor, "load_config", lambda *_: {"active_profile": False})
+    assert any(
+        c.status == "warn" and "mining disabled" in c.detail for c in doctor.check_profiles()
+    )
