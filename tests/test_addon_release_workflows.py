@@ -337,3 +337,123 @@ def test_windows_libass_jobs_cache_downloads_by_allowlisted_vcpkg_revision() -> 
         {"workflow": "ci.yml", **expected},
         {"workflow": "libasslite-release.yml", **expected},
     ]
+
+
+@pytest.mark.parametrize(
+    "project", ["", "deinflect", "taffylite", "resvglite", "libasslite-bundle"]
+)
+def test_production_effects_require_a_push_of_the_package_tag(project):
+    prefix = f"{project}-" if project else ""
+    workflow = yaml.safe_load((ROOT / ".github/workflows" / f"{prefix}release.yml").read_text())
+    jobs = workflow["jobs"]
+    tag = f"{prefix}v"
+    assert workflow[True]["push"]["tags"] == [f"{tag}*"]
+    required = f"github.event_name == 'push' && startsWith(github.ref, 'refs/tags/{tag}')"
+    assert jobs["pypi"]["if"] == required
+    assert jobs["testpypi"]["if"] == "github.event_name == 'workflow_dispatch'"
+    if not project:
+        assert jobs["github-release"]["if"] == required
+        assert jobs["github-release"]["needs"] == jobs["pypi"]["needs"] == "build"
+    if project == "libasslite-bundle":
+        assert jobs["sources"]["steps"][-1]["if"] == required
+        assert "sources" in jobs["pypi"]["needs"]
+        assert "sources" in jobs["testpypi"]["needs"]
+
+
+@pytest.mark.parametrize(
+    "project", ["", "deinflect", "resvglite", "taffylite", "ankiconnect-client"]
+)
+def test_release_checks_built_version_before_upload(project):
+    prefix = f"{project}-" if project else ""
+    workflow = yaml.safe_load((ROOT / ".github/workflows" / f"{prefix}release.yml").read_text())
+    job = "build" if project in {"", "deinflect", "ankiconnect-client"} else "pypi"
+    steps = workflow["jobs"][job]["steps"]
+    check = _named_step(workflow, job, "Verify release artifacts")
+    assert check["run"] == f"uv run tools/verify_release.py {project or '.'}"
+    assert "if" not in check
+    if job == "pypi":
+        assert _named_step(workflow, "testpypi", "Verify release artifacts") == check
+    assert steps[-2] == check
+    assert "uses" in steps[-1]
+
+
+@pytest.mark.parametrize(
+    ("project", "producers", "consumers"),
+    [
+        ("libasslite", {"linux", "native", "sdist"}, ["publish"]),
+        ("libasslite-bundle", {"build", "sdist"}, ["pypi", "sources"]),
+    ],
+)
+def test_native_release_verifies_the_published_distributions(project, producers, consumers):
+    workflow = yaml.safe_load((ROOT / ".github/workflows" / f"{project}-release.yml").read_text())
+    jobs = workflow["jobs"]
+    verify = jobs["verify-tag"]
+    assert set(verify["needs"]) == producers
+    for consumer in consumers:
+        assert "verify-tag" in jobs[consumer]["needs"]
+    check = _named_step(workflow, "verify-tag", "Verify release artifacts")
+    assert check["run"] == f"uv run tools/verify_release.py {project}"
+    assert check.get("if") == (
+        "github.event_name != 'pull_request'" if project == "libasslite-bundle" else None
+    )
+    steps = verify["steps"]
+    download = steps[steps.index(check) - 1]
+    assert download["uses"].startswith("actions/download-artifact@")
+    assert download.get("if") == check.get("if")
+    published = jobs[consumers[0]]["steps"][0]["with"]
+    assert download["with"] == {**published, "path": "dist-pypi"}
+
+
+@pytest.mark.parametrize(
+    "mismatch", [None, "tag", "wheel", "sdist", "crate", "package", "branch", "branch-wheel"]
+)
+def test_release_accepts_equivalent_rc_versions_but_rejects_mixed_artifacts(
+    tmp_path, monkeypatch, mismatch
+):
+    import runpy
+
+    monkeypatch.chdir(tmp_path)
+    project = tmp_path / "resvglite"
+    project.mkdir()
+    dist = tmp_path / "dist-pypi"
+    dist.mkdir()
+
+    def version(source):
+        return "2.0.0" if source == (mismatch or "").removeprefix("branch-") else "1.0.0rc1"
+
+    (project / "pyproject.toml").write_text('[project]\nname="resvglite"\nversion="1.0.0rc1"')
+    (project / "Cargo.toml").write_text(f'[package]\nversion="{version("crate")}"')
+    name = "other" if mismatch == "package" else "resvglite"
+    (dist / f"{name}-{version('wheel')}-py3-none-any.whl").touch()
+    (dist / f"resvglite-{version('sdist')}.tar.gz").touch()
+    monkeypatch.setenv(
+        "GITHUB_REF_NAME", "resvglite-v2.0.0" if mismatch == "tag" else "resvglite-v1.0.0-rc1"
+    )
+    if mismatch in {"branch", "branch-wheel"}:
+        monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+        monkeypatch.setenv("GITHUB_REF_TYPE", "branch")
+        monkeypatch.setenv("GITHUB_REF_NAME", "main")
+    else:
+        monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+        monkeypatch.setenv("GITHUB_REF_TYPE", "tag")
+    script = str(ROOT / "tools/verify_release.py")
+    monkeypatch.setattr(sys, "argv", [script, "resvglite"])
+    if mismatch and mismatch != "branch":
+        with pytest.raises(ValueError, match="resvglite-v"):
+            runpy.run_path(script, run_name="__main__")
+    else:
+        runpy.run_path(script, run_name="__main__")
+
+
+@pytest.mark.parametrize("tag", ["v1.0.0rc1", "vv1.0.0-rc1", "v1.0.0.0-rc1"])
+def test_core_release_requires_hyphenated_candidate_tag(tmp_path, monkeypatch, tag):
+    import runpy
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pyproject.toml").write_text('[project]\nname="saitenka"\nversion="1.0.0rc1"')
+    monkeypatch.setenv("GITHUB_REF_NAME", tag)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    script = str(ROOT / "tools/verify_release.py")
+    monkeypatch.setattr(sys, "argv", [script, "."])
+    with pytest.raises(ValueError, match=r"disagrees with v1\.0\.0-rc1"):
+        runpy.run_path(script, run_name="__main__")

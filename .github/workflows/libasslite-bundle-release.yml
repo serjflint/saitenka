@@ -24,21 +24,22 @@ env:
 
 jobs:
   verify-tag:
+    needs: [build, sdist]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
         with:
           version: "0.12.0"
-      - name: Verify package version
-        if: startsWith(github.ref, 'refs/tags/libasslite-bundle-v')
-        env:
-          RELEASE_VERSION: ${{ github.ref_name }}
-        run: >-
-          uv run --no-project python -c 'import os,tomllib,pathlib;
-          expected=os.environ["RELEASE_VERSION"].removeprefix("libasslite-bundle-v");
-          actual=tomllib.loads(pathlib.Path("libasslite-bundle/pyproject.toml").read_text())["project"]["version"];
-          assert actual == expected, (actual, expected)'
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: github.event_name != 'pull_request'
+        with:
+          pattern: bundle-*
+          path: dist-pypi
+          merge-multiple: true
+      - name: Verify release artifacts
+        if: github.event_name != 'pull_request'
+        run: uv run tools/verify_release.py libasslite-bundle
 
   build:
     name: bundle (${{ matrix.name }})
@@ -257,7 +258,7 @@ jobs:
           path: sources
           merge-multiple: true
       - name: Attach corresponding source to the bundle tag
-        if: startsWith(github.ref, 'refs/tags/libasslite-bundle-v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/libasslite-bundle-v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
