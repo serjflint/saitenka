@@ -27,6 +27,7 @@ class LifecycleTimerKind(StrEnum):
     MOUSE_CAPTURE_REASSERT = "mouse-capture-reassert"
     PAUSED_REPAINT = "paused-repaint"
     SESSION_PERSIST = "session-persist"
+    EPISODE_WARM = "episode-warm"
     DEPS_READY = "deps-ready"
     CAPABILITY_REFRESH = "capability-refresh"
     #: Hover dwell. Interaction-owned, but the same mechanism: one deadline per kind, latest wins.
@@ -40,6 +41,7 @@ class LifecycleTimerKind(StrEnum):
 #: Deadlines are owned by the subsystem whose work they retire, and the owner reaches the gateway
 #: on every scheduled effect — so it is a property of the kind, not of the scheduler.
 _OWNERS = {
+    LifecycleTimerKind.EPISODE_WARM: Owner.SUBTITLE,
     LifecycleTimerKind.HOVER_SWITCH: Owner.INTERACTION,
     LifecycleTimerKind.TOOLTIP_HIDE: Owner.INTERACTION,
     LifecycleTimerKind.NESTED_HIDE: Owner.INTERACTION,

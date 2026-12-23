@@ -309,7 +309,11 @@ class LocalJobLane:
 
 
 class JobBroker:
-    """Own lane admission and worker lifetime; never owns feature state."""
+    """Own lane admission and worker lifetime; never owns feature state.
+
+    The close budget covers worker joins. If a handler outlives that budget, it can
+    still hold a dependency that delays interpreter exit, such as the render pool.
+    """
 
     def __init__(self, mailbox: SessionMailbox) -> None:
         self._mailbox = mailbox

@@ -79,8 +79,9 @@ stroke-order headword) · **one-key + bulk mining** to Anki (Lapis-style cards, 
 optional word audio, dedup, post-mine preview) · **second-language reading profiles** (a French profile
 ships today) · JP/EN reveal controls · whole-episode **subtitle panel** + playback-neutral analysis +
 opt-in session history · background subtitle fetch (**jimaku.cc**, opt-in TsukiHime) · automatic **resync**
-(alass) · **Yomitan** dictionary import (streamed) · `doctor`/`setup`/`config`. Watch-party-safe: study
-actions never pause or seek a Syncplay room.
+(alass) · **Yomitan** dictionary import (streamed) · `doctor`/`setup`/`config`.
+Using Syncplay? See the [watch-party controls](https://saitenka.readthedocs.io/en/latest/usage/features/#watch-party-controls)
+before hovering over subtitles.
 
 📖 **Full tour with keys and screenshots → [Features](https://saitenka.readthedocs.io/en/latest/usage/features/)**
 · [keyboard shortcuts](https://saitenka.readthedocs.io/en/latest/usage/shortcuts/).
