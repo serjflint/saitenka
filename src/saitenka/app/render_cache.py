@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from saitenka.sqlite_pool import ThreadLocalConnections, open_wal
+from saitenka.sqlite_pool import ThreadLocalConnections, open_owner_connection, open_wal
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Sequence
@@ -174,7 +174,7 @@ class RenderCache:
 
     def _ensure_schema(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.path)
+        conn = open_owner_connection(self.path)
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_SCHEMA)

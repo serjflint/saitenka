@@ -1221,3 +1221,20 @@ def test_subrip_only_refusals_are_named_when_subrip_tracks_are_measured(tmp_path
     assert "sub-scale=1.2" in check.detail and "SubRip" in check.detail
     assert "sub-use-margins=no" in check.detail
     assert "authored" not in check.detail  # `scale` reproduces both on authored tracks
+
+
+def test_write_config_preserves_backups_from_the_same_second(tmp_path, monkeypatch):
+    cfg = tmp_path / "overlay.toml"
+    original = b"tip_height = 0.73\r\n"
+    cfg.write_bytes(original)
+    stamp = "20260101-010101"
+    monkeypatch.setattr(wiz, "time", types.SimpleNamespace(strftime=lambda _fmt: stamp))
+    prior = tmp_path / f"{cfg.name}.{stamp}.bak"
+    prior.write_bytes(b"tip_height = 0.72\n")
+
+    backup = wiz.write_config({"tip_height": 0.65}, lambda _q: True, cfg)
+
+    assert backup is not None
+    assert backup.read_bytes() == original
+    assert prior.read_bytes() == b"tip_height = 0.72\n"
+    assert tomllib.loads(cfg.read_text(encoding="utf-8")) == {"tip_height": 0.65}

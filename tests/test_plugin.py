@@ -194,3 +194,60 @@ def test_an_interpreter_with_no_console_script_still_falls_back_to_path(tmp_path
     monkeypatch.setattr(plugin.shutil, "which", lambda _name: str(on_path))
 
     assert plugin.resolve_overlay_bin() == str(on_path)
+
+
+def test_uninstall_plugin_preserves_backups_from_the_same_second(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from saitenka.app import plugin
+
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    dest = plugin.install_plugin(scripts)
+    original = dest.read_bytes().replace(b"\n", b"\r\n")
+    dest.write_bytes(original)
+    stamp = "20260101-010101"
+    monkeypatch.setattr(plugin, "time", SimpleNamespace(strftime=lambda _fmt: stamp))
+    backups = tmp_path / "saitenka-backups"
+    backups.mkdir()
+    prior = backups / f"{dest.name}.{stamp}.bak"
+    prior.write_bytes(b"-- earlier\n")
+
+    backup = plugin.uninstall_plugin(scripts)
+
+    assert backup is not None
+    assert backup.read_bytes() == original
+    assert prior.read_bytes() == b"-- earlier\n"
+    assert not dest.exists()
+
+
+def test_uninstall_plugin_keeps_custom_script_beside_installed_copy(tmp_path, monkeypatch, capsys):
+    from saitenka.app import cli, plugin
+
+    installed = plugin.install_plugin(tmp_path / "mpv")
+    custom = tmp_path / plugin.LUA_NAME
+    custom.write_text("-- personal launcher")
+    monkeypatch.setattr(plugin, "all_scripts_dirs", lambda: [tmp_path, installed.parent])
+
+    cli.create_app()(["uninstall-plugin"], exit_on_error=False, result_action="return_value")
+
+    assert custom.read_text() == "-- personal launcher"
+    assert str(custom) in capsys.readouterr().out
+    assert not installed.exists()
+
+
+def test_uninstall_after_upgrade_removes_v4_launcher_but_keeps_local_edits(tmp_path, monkeypatch):
+    from saitenka.app import plugin
+
+    installed = plugin.install_plugin(tmp_path / "old")
+    previous = installed.read_text().replace("SessionController", "Reader")
+    installed.write_text(previous)
+    edited = tmp_path / plugin.LUA_NAME
+    edited.write_text(previous + "-- personal settings\n")
+    monkeypatch.setattr(plugin, "all_scripts_dirs", lambda: [tmp_path, installed.parent])
+
+    backup = plugin.uninstall_plugin()
+
+    assert backup is not None and backup.read_text() == previous
+    assert not installed.exists()
+    assert edited.read_text().endswith("-- personal settings\n")

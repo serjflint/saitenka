@@ -25,7 +25,15 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-__all__ = ["ThreadLocalConnections", "close_when_collected", "open_owner_connection", "open_wal"]
+__all__ = [
+    "APPLICATION_ID",
+    "ThreadLocalConnections",
+    "close_when_collected",
+    "open_owner_connection",
+    "open_wal",
+]
+
+APPLICATION_ID = 0x53414954  # SAIT
 
 
 def open_wal(path: Path) -> sqlite3.Connection:
@@ -39,7 +47,19 @@ def open_wal(path: Path) -> sqlite3.Connection:
 
 def open_owner_connection(path: Path) -> sqlite3.Connection:
     """A single-owner store connection whose final close may run on a collector thread."""
-    return sqlite3.connect(path, check_same_thread=False)
+    if str(path) == ":memory:":
+        return sqlite3.connect(path, check_same_thread=False)
+    try:
+        path.touch(mode=0o600, exist_ok=False)
+    except FileExistsError:
+        return sqlite3.connect(path, check_same_thread=False)
+    connection = sqlite3.connect(path, check_same_thread=False)
+    try:
+        connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
+    except sqlite3.Error:
+        connection.close()
+        raise
+    return connection
 
 
 def _close_all(connections: list[sqlite3.Connection]) -> None:

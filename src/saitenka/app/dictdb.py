@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from saitenka_dict import DictionaryDatabase, ImportProgress, ImportRequest
-from saitenka_dict.schema import ensure_schema
 
 from saitenka.app import paths
 from saitenka.app.config import DictDbOptions, resolve_dictdb
@@ -212,16 +211,8 @@ class DictionaryDb:
     ) -> DictionaryDb:
         """Open (creating + schema-initialising if needed) the consolidated DB."""
         db = cls(path or db_path(), db_opts)
-        db.path.parent.mkdir(parents=True, exist_ok=True)
-        db._ensure_schema()
+        DictionaryDatabase(db.path).initialize()
         return db
-
-    def _ensure_schema(self) -> None:
-        conn = sqlite3.connect(self.path)
-        try:
-            ensure_schema(conn)
-        finally:
-            conn.close()
 
     def connection(self) -> sqlite3.Connection:
         """This thread's read-only connection (mmap'd, roomy page cache) for lookups."""

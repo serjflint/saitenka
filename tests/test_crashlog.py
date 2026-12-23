@@ -85,12 +85,15 @@ def test_write_report_captures_traceback_and_redacts_command(monkeypatch, tmp_pa
 def test_prune_keeps_only_the_most_recent(monkeypatch, tmp_path):
     _isolate(monkeypatch, tmp_path)
     monkeypatch.setattr(crashlog, "_KEEP", 3)
+    monkeypatch.setattr(crashlog.time, "time_ns", iter(range(6)).__next__)
     d = crashlog.crash_dir()
     d.mkdir(parents=True, exist_ok=True)
-    for i in range(6):
-        (d / f"crash-2026010{i}-000000.log").write_text("x")
-    crashlog._prune(d)
-    assert len(list(d.glob("crash-*.log"))) == 3
+    unrelated = d / "crash-00000000-000000.log"
+    foreign = "saitenka monitor — crash (summary)\ntime: now\nplatform: many\npython: none\ncommand: watch\n"
+    unrelated.write_text(foreign)
+    reports = [crashlog.write_report("test", "example", str(i)) for i in range(6)]
+    assert unrelated.read_text() == foreign
+    assert sorted(d.glob("crash-*.log")) == [unrelated, *reports[-3:]]
 
 
 def test_excepthook_writes_report_but_ignores_keyboard_interrupt(monkeypatch, tmp_path):

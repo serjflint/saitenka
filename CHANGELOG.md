@@ -7,6 +7,11 @@ logs.
 
 ## [Unreleased]
 
+### Fixed
+
+- Uninstall now requires confirmation or an explicit `--yes`. It removes recognized Saitenka
+  files and reports leftovers, including older unmarked data and unrecognized mpv launchers.
+
 ## [4.8.1] - 2026-11-14
 
 ### Fixed

@@ -164,7 +164,7 @@ def test_uninstall_plugin_backs_up_then_removes(tmp_path, monkeypatch, present):
     for index, directory in enumerate(scripts):
         directory.mkdir(parents=True)
         if index in present:
-            (directory / "saitenka.lua").write_text("-- installed\n")
+            plugin.install_plugin(directory)
     monkeypatch.setattr(plugin, "all_scripts_dirs", lambda: scripts)
 
     backup = plugin.uninstall_plugin()
@@ -175,7 +175,7 @@ def test_uninstall_plugin_backs_up_then_removes(tmp_path, monkeypatch, present):
         backups = list((directory.parent / "saitenka-backups").glob("saitenka.lua.*.bak"))
         assert bool(backups) is (index in present)
         if backups:
-            assert "installed" in backups[0].read_text()
+            assert "local SAITENKA_BIN =" in backups[0].read_text()
 
 
 def test_uninstall_plugin_noop_when_absent(tmp_path):
