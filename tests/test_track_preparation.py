@@ -54,6 +54,67 @@ def test_startup_prepares_the_initial_track_after_observers_are_seeded(tmp_path,
 
 @pytest.mark.integration
 @pytest.mark.timeout(5)
+@pytest.mark.parametrize("path_first", [False, True])
+def test_source_change_indexes_only_the_new_files_track(tmp_path, make_session, path_first):
+    source = tmp_path / "new.srt"
+    source.write_text("1\n00:00:01,000 --> 00:00:02,000\n新しい\n", encoding="utf-8")
+    ipc, reader = track_session(make_session, tmp_path / "old.srt")
+    playback = reader.graph.playback
+    playback.install_seed(dict(ipc.props))
+    tracks = [{**ipc.props["track-list"][0], "external-filename": str(source)}]
+    ipc.props.update({"track-list": tracks, "path": "/new.mkv"})
+    events = [("path", "/new.mkv"), ("track-list", tracks)]
+    if not path_first:
+        events.reverse()
+    for name, value in events:
+        playback.observe(name, value)
+
+    navigation = reader.graph.track_commands.navigation
+    await_ready(
+        lambda: navigation.current.sub_index is not None, "new source unindexed", pump=reader.pump
+    )
+    assert navigation.current.sub_index.cues[0].text == "新しい"
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(5)
+@pytest.mark.parametrize(
+    ("newer", "value"), [("path", "/later.mkv"), ("track-list", []), ("track-list", None)]
+)
+def test_source_track_reply_cannot_overwrite_a_newer_observation(
+    tmp_path, make_session, monkeypatch, newer, value
+):
+    from saitenka.runtime import EffectFinished, EffectId, EffectOutcome, Owner
+
+    ipc, reader = track_session(make_session, tmp_path / "old.srt")
+    playback = reader.graph.playback
+    playback.install_seed(dict(ipc.props))
+    replies = []
+    submit = ipc.submit_runtime_mpv
+
+    def hold(**request):
+        if request["command"] == ("get_property", "track-list"):
+            replies.append(request["on_finished"])
+            return True
+        return submit(**request)
+
+    monkeypatch.setattr(ipc, "submit_runtime_mpv", hold)
+    playback.observe("path", "/next.mkv")
+    playback.observe(newer, value)
+    replies[0](
+        EffectFinished(
+            EffectId(1),
+            Owner.SUBTITLE,
+            "refresh-source-tracks",
+            EffectOutcome.SUCCEEDED,
+            result=ipc.props["track-list"],
+        )
+    )
+    assert playback.value("track-list") == (None if newer == "path" else value)
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(5)
 def test_unusable_font_cache_preserves_navigation(tmp_path, monkeypatch, make_session):
     from saitenka.app import embedded_subs
     from saitenka.app.config import SubtitleGeometryOptions
@@ -90,7 +151,7 @@ def test_unusable_font_cache_preserves_navigation(tmp_path, monkeypatch, make_se
 def test_manual_track_switch_prepares_the_observed_sid_in_either_order(
     tmp_path, make_session, order
 ):
-    from saitenka.app import subtitle_modes
+    from saitenka.app import bindings, subtitle_modes
 
     paths = [tmp_path / "old.srt", tmp_path / "new.srt"]
     for path, text in zip(paths, ["古い", "New track"], strict=True):
@@ -107,20 +168,21 @@ def test_manual_track_switch_prepares_the_observed_sid_in_either_order(
         for i, (path, lang) in enumerate(zip(paths, ["jpn", "eng"], strict=True))
     ]
     ipc = FakeIPC()
-    ipc.props.update({"path": "/video.mkv", "sid": 1, "track-list": deepcopy(tracks)})
+    initial = tracks[:1] if order == "new-entry" else tracks
+    ipc.props.update({"path": "/video.mkv", "sid": 1, "track-list": deepcopy(initial)})
     reader = make_session(
         ipc,
         options=ReaderOptions().with_overrides(prefetch=False),
         infrastructure=SessionInfrastructure(renderer=NullRenderer()),
     )
     reader.graph.cue.configure_subtitle_mode(subtitle_modes.select_initial(ipc))
-    reader.graph.playback.install_seed(
-        {**ipc.props, "track-list": deepcopy(tracks[:1] if order == "new-entry" else tracks)}
-    )
+    reader.graph.playback.install_seed(dict(ipc.props))
+    reader.command(bindings.TRANS_MSG)
     updated = [{**t, "selected": t["id"] == 2} for t in tracks]
     observations = [("sid", 2), ("track-list", updated)]
     if order == "tracks-first":
         observations.reverse()
+    ipc.commands.clear()
     for name, value in observations:
         ipc.props[name] = value
         reader.graph.playback.observe(name, value)
@@ -131,6 +193,9 @@ def test_manual_track_switch_prepares_the_observed_sid_in_either_order(
         pump=reader.pump,
     )
     assert reader.graph.track_commands.navigation.current.sub_index.cues[0].text == "New track"
+    assert reader.graph.track_commands.current().en_sid == 2
+    for prop in ("track-list", "path", "sub-text", "sid"):
+        assert ("get_property", prop) not in ipc.commands
 
 
 @pytest.mark.integration

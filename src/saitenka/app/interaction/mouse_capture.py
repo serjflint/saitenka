@@ -15,6 +15,7 @@ from saitenka.runtime import Owner
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from concurrent.futures import Future
 
     from saitenka.app.lifecycle_timers import LifecycleTimers
 
@@ -28,6 +29,7 @@ class MouseCapture:
         self._wants = wants
         self.defined = False
         self.held = False
+        self._disable: Future[dict] | None = None
 
     def define(self, bindings: Sequence) -> None:
         """Define (once) the FORCED mpv section for the ``mouse``-scoped bindings; once enabled it
@@ -58,7 +60,9 @@ class MouseCapture:
                 if not self.held:
                     self.take()
             elif self.held:
-                self.release()
+                self._timers.cancel(LifecycleTimerKind.MOUSE_CAPTURE_REASSERT)
+                self._disable = self._ipc.command_async("disable-section", MOUSE_SECTION).future
+                self.held = False
         except (OSError, ValueError):
             pass  # mpv went away mid-tick — the loop will notice
 
@@ -88,18 +92,22 @@ class MouseCapture:
 
     def release(self) -> None:
         """Drop the forced section so a detached mpv can't route clicks to a dead saitenka."""
+        pending, self._disable = self._disable, None
         if not self.held:
-            return
+            if pending is None:
+                return
+            if (
+                pending.done()
+                and not pending.cancelled()
+                and pending.result().get("error") == "success"
+            ):
+                return
         self._timers.cancel(LifecycleTimerKind.MOUSE_CAPTURE_REASSERT)
-        # Stays a direct write: this also runs during close, where the reactor is stopping — a
-        # correlated command queued there may never be drained, and the forced section would outlive
-        # us still holding the mouse. Tolerates a dead socket for the same reason.
+        # Detach may stop the writer before a queued disable reaches mpv.
         try:
             self._ipc.command("disable-section", MOUSE_SECTION)
         except (OSError, ValueError):
             pass
         self.held = False
 
-    #: The session-resource contract. Release *is* the close: nothing else about the section
-    #: outlives the process, and a second call is a no-op by the `held` guard.
     close = release

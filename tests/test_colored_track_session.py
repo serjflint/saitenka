@@ -281,7 +281,10 @@ def test_a_late_copy_verification_cannot_overwrite_a_manual_selection(
 
 @pytest.mark.integration
 @pytest.mark.timeout(5)
-def test_late_copy_verification_preserves_a_cue_that_has_already_arrived(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sid_echo", ["before-text", "after-text", "absent"])
+def test_late_copy_verification_preserves_a_cue_that_has_already_arrived(
+    tmp_path, monkeypatch, sid_echo
+):
     reader, ipc, jobs, _origin, _toasts = _session(tmp_path, monkeypatch)
     pending = []
     submit = ipc.submit_runtime_mpv
@@ -295,9 +298,12 @@ def test_late_copy_verification_preserves_a_cue_that_has_already_arrived(tmp_pat
     monkeypatch.setattr(ipc, "submit_runtime_mpv", held)
     _ready(reader)
     jobs.finish()
-    ipc.set_prop("sid", 9)
+    if sid_echo == "before-text":
+        ipc.set_prop("sid", 9)
     ipc.set_prop("track-list", deepcopy(ipc.tracks))
     ipc.set_prop("sub-text", "犬も見る")
+    if sid_echo == "after-text":
+        ipc.set_prop("sid", 9)
     reader.pump()
     pending[0]["on_finished"](
         EffectFinished(

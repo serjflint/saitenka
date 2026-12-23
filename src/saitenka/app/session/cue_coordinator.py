@@ -23,6 +23,7 @@ from saitenka.app.cue_transition_diagnostics import transition_probe
 from saitenka.app.features.annotation.annotation_controller import AnnotationInputs
 from saitenka.app.overlay_ids import OverlayId
 from saitenka.app.runtime import CueCommandState
+from saitenka.app.session_stats import SessionCue
 from saitenka.app.subtitle_geometry_diagnostics import cue_digest
 from saitenka.app.subtitle_render import DrawRequest, SubtitleTarget
 from saitenka.app.token_cache import cue_key
@@ -31,6 +32,7 @@ from saitenka.runtime import events, playback
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from saitenka.app.features.analysis.analysis_controller import AnalysisCommandEndpoint
     from saitenka.app.features.annotation.annotation_controller import (
@@ -186,6 +188,9 @@ class CueCoordinator:
     def observe(self, cue: playback.ObservedCue) -> None:
         self._pending = cue
 
+    def retire_observation(self) -> None:
+        self._pending = None
+
     def settle(self) -> None:
         o = self._o
         cue, self._pending = self._pending, None
@@ -240,28 +245,25 @@ class CueCoordinator:
             "sub-text change: %d chars, paused=%s", len(text.strip()), o.playback.value("pause")
         )
         _track_color_wait(text)
-        self._update_cue_identity(text, provisional=provisional_navigation)
+        history_start = self._update_cue_identity(text, provisional=provisional_navigation)
+        if text.strip():
+            self._record_session_cue(
+                text,
+                history_start,
+                revise=revise_session_cue,
+                provisional_navigation=provisional_navigation,
+            )
         with otel_metrics.instrumented(
             otel_metrics.cue_redraw_duration_ms, "cue_redraw", cue=cue_digest(text)
         ):
-            self._set_subtitle_inner(
-                text,
-                revise_session_cue=revise_session_cue,
-                provisional_navigation=provisional_navigation,
-            )
+            self._set_subtitle_inner(text)
         if not self._settling:
             # A cue installed by the session itself — navigation's pre-armed target, a track
             # switch — moves the active line as much as an observed one does. Inside a settle the
             # reconcile's own hook run follows.
             self._run_settled_hooks()
 
-    def _set_subtitle_inner(
-        self,
-        text: str,
-        *,
-        revise_session_cue: bool,
-        provisional_navigation: bool,
-    ) -> None:
+    def _set_subtitle_inner(self, text: str) -> None:
         o = self._o
         # Identity, not an unconditional bump: mpv publishes `sub-text` for the blank gap between
         # cues and re-publishes an unchanged line, and each one used to move the fence that every
@@ -303,40 +305,39 @@ class CueCoordinator:
             hide = getattr(o.overlay, "hide_interactive", o.overlay.hide)
             hide(OverlayId.TIP)
             return
-        self._record_session_cue(
-            text,
-            revise=revise_session_cue,
-            provisional_navigation=provisional_navigation,
-        )
         o.presentation.cue.reset()
         transition = o.annotation.replace(text, self.annotation_inputs())
         self.apply_annotation_transition(transition, draw=True)
         o.presentation.pipeline.flush_focus(o.presentation.target())
 
-    def _update_cue_identity(self, text: str, *, provisional: bool) -> None:
+    def _update_cue_identity(self, text: str, *, provisional: bool) -> int | None:
         o = self._o
         tracker = o.presentation.color_telemetry
         if not text.strip():
             self._cue_start_ms = None
             tracker.retire("blank")
-            return
+            return None
         navigation = o.track_commands.navigation.current
         hint = navigation.geometry_cue_hint
         start = hint.start if hint is not None else o.playback.value("sub-start")
+        ambiguous = False
         if hint is None and navigation.sub_index is not None:
             index = navigation.sub_index
             delay = float(o.playback.value("sub-delay") or 0)
             position = o.playback.value("time-pos")
-            candidates = {
+            candidates = [
                 index.cues[active.position].start
                 for timestamp in (start, position)
                 if timestamp is not None
                 and (active := index.active_at(float(timestamp) - delay)).located
                 and index.frame_text(active.position) == text
-            }
-            start = candidates.pop() if len(candidates) == 1 else None
+            ]
+            # History prefers a matching sub-start when time-pos still points at a repeated line.
+            start = candidates[0] if candidates else None
+            ambiguous = len(set(candidates)) > 1
         state = o.playback.state
-        self._cue_start_ms = None if start is None else round(float(start) * 1000)
+        history_start = None if start is None else round(float(start) * 1000)
+        self._cue_start_ms = None if ambiguous else history_start
         tracker.bind(
             (
                 state.connection.epoch,
@@ -348,24 +349,29 @@ class CueCoordinator:
             ),
             reconcile=(not provisional and navigation.sub_settle.open),
         )
+        return history_start
 
-    def _record_session_cue(self, text: str, *, revise: bool, provisional_navigation: bool) -> None:
+    def _record_session_cue(
+        self, text: str, history_start: int | None, *, revise: bool, provisional_navigation: bool
+    ) -> None:
         o = self._o
         recorder = o.history.recorder
         if recorder is None:
             return
-        identity = (
+        navigation = o.track_commands.navigation.current
+        identity = SessionCue(
             o.tracks.current.language,
-            o.playback.value("sub-start"),
-            o.playback.value("sub-end"),
             text,
+            (o.playback.value("sub-start"), o.playback.value("sub-end")),
+            indexed=navigation.sub_index is not None,
+            start_ms=history_start,
         )
         if revise:
             recorder.revise_cue(identity)
             return
         counted = recorder.record_cue(identity)
         if provisional_navigation:
-            o.track_commands.navigation.current.nav_provisional_cue_counted = counted
+            navigation.nav_provisional_cue_counted = counted
 
     def annotation_inputs(self) -> AnnotationInputs:
         o = self._o
@@ -548,6 +554,7 @@ class CueCoordinator:
         self._request_playback_retirement()
 
     def retire(self, reason: str) -> None:
+        self.retire_observation()
         self.cancel_hover_restore()
         if reason in {
             "connection-lost",
@@ -619,10 +626,32 @@ class CueCoordinator:
         o.presentation.invalidate_timed("source-replaced")
         o.presentation.color_telemetry.retire("source-changed")
         o.navigation.retire_settle()
-        o.playback.dispatch(events.SourceReplaced(path))
+        o.playback.dispatch(
+            events.SourceReplaced(path, preserve_cue_text=reason == "subtitle-index")
+        )
         self.retire(reason)
 
+    def replace_episode(self, path: Path, raw_path: object, reslot: Callable[[Path], None]) -> None:
+        playback_observation = self._o.playback
+        before = playback_observation.state
+        if before.value("path") != raw_path:
+            playback_observation.observe("path", raw_path)
+        self.replace_source(path, reason="file-loaded")
+        reslot(path)
+        after = playback_observation.state
+        # A replay can publish the new file's text before file-loaded.
+        if (
+            before.value("path") == raw_path
+            and before.observes("sub-text")
+            and not before.cue.awaiting_text
+            and not before.cue_text_unconfirmed
+            and after.cue.awaiting_text
+            and after.track == before.track
+        ):
+            playback_observation.observe("sub-text", before.value("sub-text"))
+
     def rebind_episode(self) -> None:
+        self.retire_observation()
         o = self._o
         o.cancel_mining()
         o.preview.hide()

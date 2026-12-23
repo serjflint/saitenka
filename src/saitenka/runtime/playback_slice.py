@@ -80,8 +80,12 @@ class PlaybackReducer:
                 return PlaybackSlice(projection.retire(state, reason)[0])
             case CueTextReplaced(text=text):
                 return PlaybackSlice(projection.cue_replaced(state, text))
-            case SourceReplaced(path=path):
-                return PlaybackSlice(projection.source_replaced(state, path).state)
+            case SourceReplaced(path=path, preserve_cue_text=preserve_cue_text):
+                return PlaybackSlice(
+                    projection.source_replaced(
+                        state, path, preserve_cue_text=preserve_cue_text
+                    ).state
+                )
             # The episode ended. Its deltas are dropped for the declarations' reason: the sender is
             # tearing the episode down and has nothing left to apply them to.
             case EpisodeRetired():
