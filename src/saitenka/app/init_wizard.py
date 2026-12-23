@@ -94,12 +94,19 @@ def backup_existing(dest: Path) -> Path | None:
 
 
 def _merge_into(doc, data: dict) -> None:
-    """Recursively set ``data`` into a tomlkit document/table: recurse into existing tables and update
-    only CHANGED keys in place (so their comments + position survive), add new keys."""
+    """Merge changes in place, treating None as a request to remove a key."""
     for k, v in data.items():
         existing = doc.get(k)
-        if isinstance(v, dict) and isinstance(existing, dict):
-            _merge_into(existing, v)
+        if v is None:
+            doc.pop(k, None)
+        elif isinstance(v, dict):
+            if isinstance(existing, dict):
+                _merge_into(existing, v)
+            else:
+                table: dict = {}
+                _merge_into(table, v)
+                if table or not v:
+                    doc[k] = table
         elif existing != v:  # unchanged keys are left untouched (keeps any inline comment)
             doc[k] = v
 
@@ -178,6 +185,10 @@ def store_jimaku_key(
     jm.pop("key", None)
     if opted_out:  # record the deliberate opt-out so resolve() skips the keyring read too
         jm["keyring"] = False
+    if method == "file" and not opted_out:
+        print(
+            "Keyring write failed. A recovered keyring can override the file. Use --file to keep using it."
+        )
     backup = write_config({**cfg, "jimaku": jm}, confirm=confirm, remove=(("jimaku", "key"),))
     return method, backup
 
@@ -213,7 +224,9 @@ def run_init() -> int:  # pragma: no cover — interactive wizard, exercised liv
     from saitenka.mpvio.discover import find_mpv
 
     print("saitenka init — first-run setup")
-    mpv = find_mpv()
+    from saitenka.app.config import load_config
+
+    mpv = find_mpv(load_config().get("mpv_path"))
     print(f"  mpv: {mpv or 'not found — install it (see doctor)'}")
     proposal = dict(DEFAULT_CONFIG)
     print("\nProposed config:")

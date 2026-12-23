@@ -160,26 +160,23 @@ def test_windows_attach_has_platform_default(monkeypatch):
     assert ipc_module.default_attach_ipc_path() == r"\\.\pipe\mpvsocket"
 
 
-def test_the_baked_binary_is_the_one_asking_not_the_one_on_path(tmp_path, monkeypatch):
-    """`which` answers which `saitenka` this shell would start, not which one is running.
-
-    Under `uv run` the project's cache environment leads PATH, so `install-plugin` baked that
-    instead of the tool install the user had just made — and a Finder-launched mpv then started a
-    copy nobody chose. The console script beside the running interpreter is the one that asked.
-    """
+@pytest.mark.parametrize(
+    ("platform", "launcher"), [("linux", "saitenka"), ("win32", "saitenka.exe")]
+)
+def test_plugin_prefers_the_running_install_over_path(tmp_path, monkeypatch, platform, launcher):
     from saitenka.app import plugin
 
     running = tmp_path / "tool" / "bin"
     running.mkdir(parents=True)
-    (running / "saitenka").write_text("#!/bin/sh\n")
-    (running / "python").write_text("#!/bin/sh\n")
-    on_path = tmp_path / "cache-env" / "bin" / "saitenka"
+    (running / launcher).touch()
+    on_path = tmp_path / "cache-env" / "bin" / launcher
     on_path.parent.mkdir(parents=True)
-    on_path.write_text("#!/bin/sh\n")
+    on_path.touch()
+    monkeypatch.setattr(plugin.sys, "platform", platform)
     monkeypatch.setattr(plugin.sys, "executable", str(running / "python"))
     monkeypatch.setattr(plugin.shutil, "which", lambda _name: str(on_path))
 
-    assert plugin.resolve_overlay_bin() == str(running / "saitenka")
+    assert plugin.resolve_overlay_bin() == str(running / launcher)
 
 
 def test_an_interpreter_with_no_console_script_still_falls_back_to_path(tmp_path, monkeypatch):

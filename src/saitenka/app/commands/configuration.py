@@ -44,7 +44,7 @@ def set_jimaku_key(
     """Store your jimaku.cc API key where a plugin-mode (GUI-launched) mpv can read it.
 
     Uses the OS keyring when available, else an owner-only file beside overlay.toml (force the file with
-    ``--file``). Either beats a shell env var, which a GUI-launched mpv can't see. Get a free key at
+    ``--file``). A visible JIMAKU_API_KEY environment variable overrides both. Get a free key at
     https://jimaku.cc/account (API docs: https://jimaku.cc/api/docs).
 
     Windows paste tip: the hidden prompt does NOT accept Ctrl+V (it captures one control char), so a
@@ -77,7 +77,16 @@ def set_jimaku_key(
         print(f"stored in {key_file_path()} (plaintext, owner-only)")
         if backup:
             print(f"backed up existing config → {backup}")
-    return _verify_saved_jimaku_key(k) if verify else 0
+    from saitenka.app.jimaku import resolve_jimaku_key
+
+    status = _verify_saved_jimaku_key(k) if verify else 0
+    effective, source = resolve_jimaku_key()
+    if effective != k:
+        hint = "Update or unset JIMAKU_API_KEY." if source == "env" else "Try --file."
+        print(f"Saved key is not active (source: {source}). {hint}", file=sys.stderr)
+        return status or 1
+    print(f"Global key source: {source}")
+    return status
 
 
 def _verify_saved_jimaku_key(
@@ -90,7 +99,7 @@ def _verify_saved_jimaku_key(
 
     status, msg = verify_key(k)
     if status == "ok":
-        print(f"verified: {msg}")
+        print(f"submitted key verified: {msg}")
         return 0
     if status == "bad":
         print(f"WARNING: jimaku REJECTED the saved key — {msg}", file=sys.stderr)

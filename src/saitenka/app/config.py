@@ -53,7 +53,7 @@ def load_config(override: str | os.PathLike | None = None) -> dict:
     try:
         with p.open("rb") as f:
             cfg = tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return {}
     warn_retired(cfg)
     return cfg

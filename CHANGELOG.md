@@ -14,6 +14,7 @@ logs.
   Moving within a word retries a failed hover lookup.
 - Uninstall now requires confirmation or an explicit `--yes`. It removes recognized Saitenka
   files and reports leftovers, including older unmarked data and unrecognized mpv launchers.
+- Setup returns a failure status when its final doctor check fails. Reinstall preserves selected extras.
 - Launch and profile switches honor mining settings and ignore obsolete subtitle selection replies.
 - Playback reconciles observations across reconnects and retires stale cues when files or subtitle tracks change.
 

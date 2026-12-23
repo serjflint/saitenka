@@ -130,7 +130,7 @@ def test_mpv_check_mpvnet_parseable_version_is_labeled(monkeypatch):
 
 
 def test_ffmpeg_check_needs_aac(monkeypatch):
-    monkeypatch.setattr(doc.shutil, "which", lambda _name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr("saitenka.mpvio.discover.find_tool", lambda _name: "/usr/bin/ffmpeg")
     monkeypatch.setattr(
         doc, "_run", lambda *_a, **_k: " A....D libmp3lame  MP3\n V....D libx264  H.264\n"
     )
@@ -140,7 +140,7 @@ def test_ffmpeg_check_needs_aac(monkeypatch):
 
 
 def test_ffmpeg_check_ok(monkeypatch):
-    monkeypatch.setattr(doc.shutil, "which", lambda _name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr("saitenka.mpvio.discover.find_tool", lambda _name: "/usr/bin/ffmpeg")
     monkeypatch.setattr(doc, "_run", lambda *_a, **_k: " A....D aac  AAC (Advanced Audio Coding)\n")
     c = doc.check_ffmpeg()
     assert c.status == "ok"
@@ -1223,6 +1223,21 @@ def test_subrip_only_refusals_are_named_when_subrip_tracks_are_measured(tmp_path
     assert "authored" not in check.detail  # `scale` reproduces both on authored tracks
 
 
+def test_invalid_utf8_config_is_reported_without_rewriting(tmp_path, monkeypatch):
+    from saitenka.app.config import load_config
+
+    cfg = tmp_path / "overlay.toml"
+    broken = b'slang = "\xff"\n'
+    cfg.write_bytes(broken)
+    monkeypatch.setenv("SAITENKA_CONFIG", str(cfg))
+
+    assert load_config() == {}
+    check = doc.check_config()
+    assert check.status == "fail"
+    assert "utf-8" in check.detail
+    assert cfg.read_bytes() == broken
+
+
 def test_write_config_preserves_backups_from_the_same_second(tmp_path, monkeypatch):
     cfg = tmp_path / "overlay.toml"
     original = b"tip_height = 0.73\r\n"
@@ -1238,3 +1253,38 @@ def test_write_config_preserves_backups_from_the_same_second(tmp_path, monkeypat
     assert backup.read_bytes() == original
     assert prior.read_bytes() == b"tip_height = 0.72\n"
     assert tomllib.loads(cfg.read_text(encoding="utf-8")) == {"tip_height": 0.65}
+
+
+def test_bad_toml_can_still_be_diagnosed(tmp_path, monkeypatch, capsys):
+    from saitenka.app import cli
+
+    cfg = tmp_path / "overlay.toml"
+    cfg.write_text("[bad")
+    monkeypatch.setenv("SAITENKA_CONFIG", str(cfg))
+    monkeypatch.setattr(doc, "run_checks", lambda **_kw: doc.Report([doc.check_config()]))
+    result = cli.create_app()(
+        ["doctor", "--json"], exit_on_error=False, result_action="return_value"
+    )
+    assert result == 1
+    assert "config parse error" in capsys.readouterr().out
+
+
+def test_plugin_broken_second_launcher(tmp_path, monkeypatch):
+    from saitenka.app import plugin
+
+    first, second = tmp_path / "one", tmp_path / "two"
+    monkeypatch.setattr(plugin, "all_scripts_dirs", lambda: [first, second])
+    plugin.install_plugin()
+    (second / plugin.LUA_NAME).write_text("'--attach'")
+    check = doc.check_plugin()
+    assert check.status == "fail" and str(second) in check.detail
+
+
+def test_ffmpeg_probes_media_executable(monkeypatch):
+    from saitenka.mpvio import discover
+
+    monkeypatch.setattr(discover, "find_tool", lambda _: "/working/ffmpeg")
+    monkeypatch.setattr(
+        doc, "_run", lambda exe, *_args: " A aac" if exe == "/working/ffmpeg" else ""
+    )
+    assert doc.check_ffmpeg().status == "ok"

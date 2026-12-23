@@ -192,13 +192,13 @@ def augment_path() -> None:
         os.environ["PATH"] = os.pathsep.join([*add, *parts])
 
 
-def find_mpv(config_path: str | None = None) -> str | None:
+def find_mpv(config_path: object = None) -> str | None:
     """Resolve an mpv (or mpv.net) executable, or None if none is found.
 
     Order: explicit ``config_path`` (``overlay.toml`` ``mpv_path``) → ``$SAITENKA_MPV_PATH`` → PATH
     (``mpv`` then ``mpvnet``) → Windows registry (App Paths / default handler) → known install
     locations."""
-    if config_path:
+    if isinstance(config_path, (str, Path)) and config_path:
         p = Path(config_path).expanduser()
         if _is_exe(p):
             return str(p)

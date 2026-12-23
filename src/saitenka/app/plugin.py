@@ -45,7 +45,9 @@ def resolve_overlay_bin() -> str:
     `uv run`, PATH leads with the project's cache environment, so `install-plugin` baked that instead
     of the tool install the user had just made — and mpv then launched a copy nobody chose.
     """
-    candidate = Path(sys.executable).with_name("saitenka")
+    candidate = Path(sys.executable).with_name(
+        "saitenka.exe" if sys.platform == "win32" else "saitenka"
+    )
     if candidate.exists():
         return str(candidate)
     return shutil.which("saitenka") or "saitenka"

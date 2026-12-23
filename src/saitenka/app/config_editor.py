@@ -405,6 +405,7 @@ _BACK = "· back"
 def run_editor(dest: Path | None = None) -> int:  # pragma: no cover — interactive loop, wired below
     """Interactive edit session: pick a section → an option → a typed value, repeat, then write."""
     from saitenka.app.init_wizard import write_config
+    from saitenka.app.profiles import profile_exists
 
     cfg = dict(load_config(dest))
     proposal: dict = {}
@@ -420,6 +421,9 @@ def run_editor(dest: Path | None = None) -> int:  # pragma: no cover — interac
         spec = next(s for s in specs if s.label == label)
         merged = _deep_merge(cfg, proposal)
         value = prompt_value(spec, current_default(spec, merged))
+        if spec.toml_path == ("active_profile",) and not profile_exists(cfg, value):
+            print(f"no profile named {value!r}")
+            continue
         apply_edit(proposal, spec, value)
     if not proposal:
         print("No changes.")

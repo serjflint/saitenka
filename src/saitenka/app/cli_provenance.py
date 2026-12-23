@@ -30,6 +30,11 @@ class DiagnosticToml(cyclopts.config.Toml):
         try:
             super().__call__(app, commands, arguments)
         except CycloptsError as error:
+            if commands == ("doctor",):
+                from saitenka.app.doctor import check_config
+
+                if check_config().status == "fail":
+                    return
             if commands not in {("uninstall",), ("uninstall-plugin",)} or not isinstance(
                 error.__cause__, (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError)
             ):
@@ -38,11 +43,16 @@ class DiagnosticToml(cyclopts.config.Toml):
                 "Cannot read configuration. Using command-line options only."
             )
             return
+        if commands == ("uninstall",):
+            self._require_explicit_consent(arguments)
+        self._record_sources(arguments)
+
+    @staticmethod
+    def _require_explicit_consent(arguments):
         for argument in arguments:
-            if commands == ("uninstall",) and argument.field_info.name == "yes":
+            if argument.field_info.name == "yes":
                 # Consent belongs to this invocation, even when TOML supplies other defaults.
                 argument.tokens[:] = [t for t in argument.tokens if t.source == "cli"]
-        self._record_sources(arguments)
 
     def _record_sources(self, arguments):
         active = _active.get()

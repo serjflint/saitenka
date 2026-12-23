@@ -137,3 +137,55 @@ def test_run_editor_writes_nothing_when_no_edits(tmp_path, monkeypatch):
     _script(monkeypatch, selects=[ce._DONE], texts=[])
     assert ce.run_editor(cfg) == 0
     assert not cfg.exists()  # declined at the section menu → no file created
+
+
+@pytest.mark.parametrize(
+    ("initial", "expected"),
+    [
+        ("", {"tip_height": 0.65}),
+        (
+            '[telemetry]\nexport_dir = "/old"\njsonl = true\n',
+            {"tip_height": 0.65, "telemetry": {"jsonl": True}},
+        ),
+    ],
+)
+def test_run_editor_clears_blank_optional_and_saves_other_edits(
+    tmp_path, monkeypatch, initial, expected
+):
+    from saitenka.app.config import load_config
+
+    cfg = tmp_path / "overlay.toml"
+    cfg.write_text(f"# keep this comment\n{initial}", encoding="utf-8")
+    spec = next(spec for spec in ce.catalog() if spec.label == "export_dir")
+    _script(
+        monkeypatch,
+        selects=["general", "tip_height", spec.section, spec.label, ce._DONE],
+        texts=["0.65", ""],
+    )
+
+    assert ce.run_editor(cfg) == 0
+    assert load_config(cfg) == expected
+    assert "# keep this comment" in cfg.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("editor", [False, True])
+def test_bad_profile_preserves_selection(tmp_path, monkeypatch, editor):
+    from saitenka.app.features.profiles import profile_cli
+
+    cfg = tmp_path / "overlay.toml"
+    monkeypatch.setenv("SAITENKA_CONFIG", str(cfg))
+    original = 'active_profile="study"\n[profiles.study.mine]\ndeck="B"\n'
+    cfg.write_text(original)
+    if editor:
+        _script(
+            monkeypatch,
+            selects=["general", "tip_height", "general", "active_profile", ce._DONE],
+            texts=["0.65", "stduy"],
+        )
+        assert ce.run_editor(cfg) == 0
+        from saitenka.app.config import load_config
+
+        saved = load_config(cfg)
+        assert saved["active_profile"] == "study" and saved["tip_height"] == 0.65
+    else:
+        assert profile_cli.use("stduy", yes=True) and cfg.read_text() == original
