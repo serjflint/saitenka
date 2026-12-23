@@ -16,6 +16,7 @@ from saitenka.app.profiles import (
     effective_slang,
     primary_font_for,
 )
+from saitenka.runtime import EffectOutcome
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -57,7 +58,9 @@ class ProfileSubtitles:
     select_subtitle_track: Callable[[str], object]
     retokenize_current_cue: Callable[[], None]
     current_second_slang: Callable[[], str] = _default_second_slang
-    select_subtitle_languages: Callable[[str, str], bool | None] | None = None
+    select_subtitle_languages: (
+        Callable[[str, str, Callable[[EffectOutcome], None]], bool] | None
+    ) = None
     select_translation_track: Callable[[str], None] = _ignore_second_slang
     select_degraded_subtitle_languages: Callable[[str, str], None] | None = None
 
@@ -78,6 +81,7 @@ class ProfileEnvironment:
 
 
 class ProfileSwitchStatus(StrEnum):
+    PENDING = "pending"
     REJECTED = "rejected"
     COMMITTED = "committed"
     DEGRADED = "degraded"
@@ -106,6 +110,8 @@ class ProfileController:
         self._aftermath = aftermath
         self._profile = profile or DEFAULT_PROFILE
         self._profiles: tuple[Profile, ...] = (self._profile,)
+        self.generation = 0
+        self._track_selected: bool | None = True
         self._profile_index = 0
         self._base_slang = "ja,jpn,jp"
         self._dict_scoper: Callable[[Profile], DictionarySet | None] | None = None
@@ -205,6 +211,7 @@ class ProfileController:
                     ProfileSwitchStatus.REJECTED, self._profile, self._profile_index
                 )
 
+        self.generation += 1
         self._profile_index = index
         self._profile = target
         self._apply_font_mode(target)
@@ -222,25 +229,62 @@ class ProfileController:
         self._invalidation.reset_episode_warm()
 
         track = self._switch_subtitle_track(effective_slang(target, self._base_slang))
-        if track is not _TrackSwitch.SWITCHED:
+        status = self._finish_switch(track)
+        return ProfileSwitchOutcome(status, target, index)
+
+    def _finish_switch(self, track: _TrackSwitch) -> ProfileSwitchStatus:
+        if track not in {_TrackSwitch.SWITCHED, _TrackSwitch.PENDING}:
             self._subtitles.retokenize_current_cue()
-        self._aftermath.warm_episode()
+        status = (
+            ProfileSwitchStatus.DEGRADED
+            if track is _TrackSwitch.MISSING or self._track_selected is False
+            else ProfileSwitchStatus.COMMITTED
+        )
+        if track is not _TrackSwitch.PENDING:
+            self._aftermath.warm_episode()
+            if track is not _TrackSwitch.MISSING:
+                self._announce_profile()
+            self._evidence.finish(status.value)
+        if track is _TrackSwitch.PENDING and self._track_selected is None:
+            status = ProfileSwitchStatus.PENDING
+        return status
+
+    def _announce_profile(self) -> None:
+        target = self._profile
         if target.study_rules.error:
             self._aftermath.notify(target.study_rules.error, "warn")
         else:
             self._aftermath.notify(f"profile: {target.name} ({target.langs.main})", "ok")
-        status = (
-            ProfileSwitchStatus.DEGRADED
-            if track is _TrackSwitch.MISSING
-            else ProfileSwitchStatus.COMMITTED
+
+    def _subtitle_track_finished(self, outcome: EffectOutcome) -> None:
+        if outcome is EffectOutcome.SUPERSEDED:
+            self._track_selected = True
+            self._evidence.finish(ProfileSwitchStatus.COMMITTED.value)
+            return
+        self._track_selected = outcome is EffectOutcome.SUCCEEDED
+        if self._track_selected:
+            self._aftermath.warm_episode()
+            self._evidence.finish(ProfileSwitchStatus.COMMITTED.value)
+            self._announce_profile()
+            return
+        self._evidence.finish(ProfileSwitchStatus.DEGRADED.value)
+        self._subtitles.retokenize_current_cue()
+        self._aftermath.warm_episode()
+        self._aftermath.notify(
+            f"profile: {self._profile.name} ({self.langs.main}) · subtitle track change failed",
+            "warn",
         )
-        self._evidence.finish(status.value)
-        return ProfileSwitchOutcome(status, target, index)
 
     def _switch_subtitle_track(self, slang: str) -> _TrackSwitch:
         second_slang = self._profile.langs.second
         primary_unchanged = slang == self._subtitles.current_subtitle_slang()
-        if primary_unchanged and second_slang == self._subtitles.current_second_slang():
+        outstanding = self._track_selected is None
+        self._track_selected = True
+        if (
+            not outstanding
+            and primary_unchanged
+            and second_slang == self._subtitles.current_second_slang()
+        ):
             return _TrackSwitch.UNCHANGED
         if not primary_unchanged and not self._subtitles.has_subtitle_track(slang):
             if self._subtitles.select_degraded_subtitle_languages is not None:
@@ -252,8 +296,13 @@ class ProfileController:
             )
             return _TrackSwitch.MISSING
         if self._subtitles.select_subtitle_languages is not None:
-            changed = self._subtitles.select_subtitle_languages(slang, second_slang)
-            return _classify_track_switch(changed=changed, primary_unchanged=primary_unchanged)
+            self._track_selected = None
+            if self._subtitles.select_subtitle_languages(
+                slang, second_slang, self._subtitle_track_finished
+            ):
+                return _TrackSwitch.PENDING
+            self._track_selected = True
+            return _TrackSwitch.UNCHANGED
         self._subtitles.select_subtitle_track(slang)
         return _TrackSwitch.UNCHANGED if primary_unchanged else _TrackSwitch.SWITCHED
 
@@ -265,9 +314,5 @@ class ProfileController:
 class _TrackSwitch(StrEnum):
     UNCHANGED = "unchanged"
     SWITCHED = "switched"
+    PENDING = "pending"
     MISSING = "missing"
-
-
-def _classify_track_switch(*, changed: bool | None, primary_unchanged: bool) -> _TrackSwitch:
-    selected_another_track = not primary_unchanged if changed is None else changed
-    return _TrackSwitch.SWITCHED if selected_another_track else _TrackSwitch.UNCHANGED

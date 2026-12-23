@@ -265,7 +265,11 @@ def attach(  # noqa: PLR0913  # cyclopts CLI signature — each flag must stay a
     # effective slang, switcher cycle — resolved in ONE place so run and attach can't drift. attach has
     # no mining CLI flags, so `mine_config_from(cfg["mine"])` picks up the profile's deck/model directly.
     raw_cfg = load_config(config)
-    ident = resolve_launch_identity(raw_cfg, profile_override=profile, slang=slang)
+    try:
+        ident = resolve_launch_identity(raw_cfg, profile_override=profile, slang=slang)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
     cfg, active_profile, slang, profile_cycle = (
         ident.cfg,
         ident.profile,
@@ -412,7 +416,9 @@ def attach(  # noqa: PLR0913  # cyclopts CLI signature — each flag must stay a
             selected_cfg, language=selected.langs.main
         )
 
-    prepared.profile.configure(
+    profile_session = prepared.profile
+    reslot = prepared.reslot
+    profile_session.configure(
         profile_cycle,
         dependency_builder_for=dependency_builder_for,
         mining_spec_for=lambda selected, identity: reader_deps.mining_spec_from_config(
@@ -421,7 +427,7 @@ def attach(  # noqa: PLR0913  # cyclopts CLI signature — each flag must stay a
         dict_scoper=reader_deps.make_dict_scoper(raw_cfg) if len(profile_cycle) > 1 else None,
         base_slang=ident.base_slang,
         environment_select=lambda selected: _finish_attach_subtitle_startup(
-            prepared.reslot,
+            reslot,
             ipc,
             None,
             provider_config_for(selected),
@@ -429,20 +435,20 @@ def attach(  # noqa: PLR0913  # cyclopts CLI signature — each flag must stay a
         ),
     )
     _finish_attach_subtitle_startup(
-        prepared.reslot,
+        reslot,
         ipc,
         subtitle_startup,
         provider_cfg,
         fetch_in_background=fetch_jimaku_in_background,
     )
     _install_attach_reslot_hook(
-        prepared.reslot,
+        reslot,
         prepared.watch,
         ipc,
         provider_cfg,
-        current_config=lambda: provider_config_for(prepared.profile.profile.profile),
+        current_config=lambda: provider_config_for(profile_session.profile.profile),
     )
-    prepared.profile.load(cfg)
+    profile_session.load(cfg)
     print(
         f"attached to mpv on {sock} — subs now; coloring/tooltips/mining load in the background. "
         "Ctrl+C to detach (mpv keeps running).",

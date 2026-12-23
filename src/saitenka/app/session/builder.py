@@ -407,8 +407,8 @@ def build_session_graph(  # noqa: PLR0913 -- resolved graph conversion is comple
             select_subtitle_track=lambda slang: profile_integration_ref.get().select_subtitle_track(
                 slang, "en"
             ),
-            select_subtitle_languages=lambda slang, second_slang: (
-                profile_integration_ref.get().select_subtitle_track(slang, second_slang)
+            select_subtitle_languages=lambda slang, second_slang, finished: (
+                profile_integration_ref.get().select_subtitle_track(slang, second_slang, finished)
             ),
             select_translation_track=lambda second_slang: (
                 profile_integration_ref.get().select_translation_track(
@@ -416,7 +416,9 @@ def build_session_graph(  # noqa: PLR0913 -- resolved graph conversion is comple
                 )
             ),
             select_degraded_subtitle_languages=lambda slang, second_slang: (
-                profile_integration_ref.get().select_translation_track(slang, second_slang)
+                profile_integration_ref.get().select_translation_track(
+                    slang, second_slang, preserve_primary=True
+                )
             ),
             retokenize_current_cue=lambda: profile_integration_ref.get().retokenize_current_cue(),
             current_second_slang=lambda: subtitle_tracks.current.second_slang,
@@ -666,6 +668,7 @@ def build_session_graph(  # noqa: PLR0913 -- resolved graph conversion is comple
             tracks=subtitle_tracks,
             navigation=track_commands.navigation,
             cue_text=lambda: playback_observation.cue.text,
+            playback_state=lambda: playback_observation.state,
             annotation_inputs=lambda: cue_ref.get().annotation_inputs(),
             apply_annotation=lambda transition: cue_ref.get().apply_annotation_transition(
                 transition, draw=True

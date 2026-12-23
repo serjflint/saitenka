@@ -219,3 +219,53 @@ def test_run_preserves_profile_scoped_tables_and_flag_precedence(monkeypatch):
         scoring={"jlpt_underlines": False},
         dicts=["from the flag"],
     )
+
+
+@pytest.mark.parametrize(
+    ("saved", "flag", "expected"),
+    [
+        ("", [], True),
+        ("", ["--profile", "study"], False),
+        ("", ["--profile", "study", "--mine"], True),
+        ("", ["--no-mine"], False),
+        ('active_profile = ["study"]\n', ["--mine"], False),
+    ],
+)
+def test_run_uses_selected_config_for_mining(tmp_path, monkeypatch, saved, flag, expected):
+    from saitenka.app import cli
+    from saitenka.app.features.profiles import dependencies
+    from saitenka.app.launch import run
+
+    class Stopped(Exception):
+        pass
+
+    def observe(request):
+        raise Stopped(request.mine)
+
+    path = tmp_path / "overlay.toml"
+    path.write_text(saved + "[mine]\nenabled=true\n[profiles.study.mine]\nenabled=false\n")
+    monkeypatch.setattr(run, "setup_session_telemetry", lambda _cfg: None)
+    monkeypatch.setattr(dependencies, "begin_tokenizer_warm", lambda _: None)
+    monkeypatch.setattr(dependencies, "begin_deps_build", lambda _cfg, build, **_kw: build())
+    monkeypatch.setattr(run, "_build_run_deps", observe)
+    with pytest.raises(Stopped) as caught:
+        cli.create_app()(["run", "--config", str(path), *flag], exit_on_error=False)
+    assert caught.value.args == (expected,)
+
+
+@pytest.mark.parametrize("command", ["run", "attach"])
+def test_launch_rejects_unknown_profile(command, tmp_path, monkeypatch, capsys):
+    from saitenka.app import cli
+    from saitenka.app.features.profiles import dependencies
+
+    path = tmp_path / "overlay.toml"
+    path.write_text('[mine]\ndeck="A"\n[profiles.study.mine]\ndeck="B"\n')
+    monkeypatch.setattr(
+        dependencies, "begin_tokenizer_warm", lambda _: pytest.fail("launched with unknown profile")
+    )
+    result = cli.create_app()(
+        [command, "--config", str(path), "--profile", "stduy"],
+        exit_on_error=False,
+        result_action="return_value",
+    )
+    assert result == 2 and "stduy" in capsys.readouterr().err

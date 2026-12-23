@@ -9,7 +9,10 @@ for a real subprocess/socket/filesystem — none touched here; mirrors test_toke
 
 from __future__ import annotations
 
+from concurrent.futures import Future
+
 import pytest
+from dicthelp import load_set, term_zip
 from saitenka_subtitles import CueIndex, parse_srt
 from saitenka_tokenize.japanese import Token
 from saitenka_tokenize.languages import MAIN_LANG, ReaderLanguages
@@ -33,6 +36,7 @@ from saitenka.app.features.profiles.profile_controller import (
     ProfileSubtitles,
     ProfileSwitchStatus,
 )
+from saitenka.app.features.tooltip.tooltip_panel import entry_for_tok
 from saitenka.app.overlay_ids import OverlayId
 from saitenka.app.profiles import DEFAULT_PROFILE, Profile
 from saitenka.app.session.factory import (
@@ -42,6 +46,7 @@ from saitenka.app.session.factory import (
 )
 from saitenka.app.subtitle_providers import enabled_providers_for, register_provider
 from saitenka.app.subtitle_render import NullRenderer
+from saitenka.mpvio.ipc import IPCRequest
 from saitenka.runtime.events import SubtitleLanguageChanged
 
 _FR = Profile(name="fr", langs=ReaderLanguages(main="fr", second="en"), tokenizer="latin")
@@ -106,14 +111,14 @@ def _restore_tokenizer_registry():
     mod._FACTORIES.update(saved)
 
 
-def _headless(request, profile=None, profiles=None) -> TestSession:
+def _headless(request, profile=None, profiles=None, *, ipc=None) -> TestSession:
     """A headless SessionController with a gateway behind it, both closed when the test ends.
 
     Takes `request` because the helper builds the resources, so the helper registers their teardown
     — nine call sites each remembering to close two things is nine chances to leak a session, and a
     leaked session is threads that outlive the test and exhaust the pool at `-n auto`.
     """
-    ipc = FakeIPC()
+    ipc = ipc if ipc is not None else FakeIPC()
     gateway = session_gateway(ipc)  # selection issues correlated commands
     request.addfinalizer(gateway.close)
     reader = build_session(
@@ -369,7 +374,7 @@ def test_cycle_that_switches_tracks_clears_the_translation_secondary_mirror(
         tracks.translation_sid,
         tracks.secondary_sid,
     ) == (
-        ProfileSwitchStatus.COMMITTED,
+        ProfileSwitchStatus.PENDING,
         target.langs.second,
         target.langs.second,
         6,
@@ -416,24 +421,33 @@ def test_failed_profile_preflight_preserves_the_reading_identity(request, failur
 
 
 @pytest.mark.usefixtures("_restore_tokenizer_registry")
-def test_late_dependency_result_cannot_overwrite_selected_profile(request):
-    from saitenka.app.features.mining.mining_controller import MiningIdentity
+@pytest.mark.parametrize("return_to_launch_profile", [False, True])
+def test_late_dependency_result_cannot_overwrite_selected_profile(
+    request, return_to_launch_profile
+):
+    from saitenka.app.features.mining.mining_controller import MiningSpec
     from saitenka.app.features.profiles.dependencies import DependencyBundle
 
     register_tokenizer("latin", lambda: _MinimalTokenizer("latin"))
     reader = _headless(request, profile=DEFAULT_PROFILE)
+    session = reader.graph.profile
+    launch = session.identity
     active_dicts = object()
     late_launch_dicts = object()
-    reader.graph.profile.profile.configure_cycle([DEFAULT_PROFILE, _FR], lambda _p: active_dicts)
-    reader.command(app_bindings.PROFILE_CYCLE_MSG)
-    reader.graph.profile.select(_FR)
-
-    reader.graph.profile.accept(
-        DependencyBundle(MiningIdentity(DEFAULT_PROFILE.name, 0), dictionaries=late_launch_dicts)
+    session.configure(
+        [DEFAULT_PROFILE, _FR],
+        dependency_builder_for=None,
+        mining_spec_for=lambda _profile, identity: MiningSpec.disabled(identity, "no deck"),
+        dict_scoper=lambda _p: active_dicts,
     )
+    reader.command(app_bindings.PROFILE_CYCLE_MSG)
+    if return_to_launch_profile:
+        reader.command(app_bindings.PROFILE_CYCLE_MSG)
 
-    assert reader.graph.profile.profile.profile is _FR
-    assert reader.graph.profile.profile.dict_set is active_dicts
+    session.accept(DependencyBundle(launch, dictionaries=late_launch_dicts))
+
+    assert session.profile.profile is (DEFAULT_PROFILE if return_to_launch_profile else _FR)
+    assert session.profile.dict_set is active_dicts
 
 
 @pytest.mark.usefixtures("_restore_tokenizer_registry")
@@ -755,6 +769,11 @@ def test_committed_profile_cycle_reports_the_selected_language(request, initial,
 
     press(reader, reader.graph.ipc, ReaderOptions().keys.profile_cycle_key)
 
+    await_ready(
+        lambda: overlay_frame(reader.graph.ipc, OverlayId.TOAST) is not None,
+        "Profile selection notice did not appear",
+        pump=reader.pump,
+    )
     frame = overlay_frame(reader.graph.ipc, OverlayId.TOAST)
     assert frame is not None
     assert frame[0].size == expected[0].size
@@ -783,6 +802,21 @@ def test_cycle_is_a_noop_with_a_single_profile(request):
     assert overlay_frame(reader.graph.ipc, OverlayId.TOAST) is None
 
 
+@pytest.mark.parametrize(("observed", "expected"), [(_JA_FR_TRACKS, [6]), ([], [])])
+def test_profile_cycle_uses_observed_tracks_without_round_trip(request, observed, expected):
+    ipc = FakeIPC()
+    reader = _headless(request, DEFAULT_PROFILE, [DEFAULT_PROFILE, _FR_SUBS], ipc=ipc)
+    reader.graph.playback.install_seed({"track-list": observed, "sid": 1})
+    reader.command(app_bindings.TRANS_MSG)
+    ipc.props["track-list"] = [] if observed else _JA_FR_TRACKS
+    ipc.commands.clear()
+
+    reader.command(app_bindings.PROFILE_CYCLE_MSG)
+
+    assert ("get_property", "track-list") not in ipc.commands
+    assert [cmd[2] for cmd in ipc.commands if cmd[:2] == ("set_property", "sid")] == expected
+
+
 @pytest.mark.usefixtures("_restore_tokenizer_registry")
 def test_cycle_selects_the_new_profiles_language_track(request, monkeypatch):
     """The reported bug: cycling to French swapped the engine but left mpv on the JP track, so lookups
@@ -801,6 +835,11 @@ def test_cycle_selects_the_new_profiles_language_track(request, monkeypatch):
     reader.command(app_bindings.PROFILE_CYCLE_MSG)  # → fr
 
     assert ("set_property", "sid", 6) in reader.graph.ipc.commands  # the fr track is now primary
+    await_ready(
+        lambda: reader.graph.track_commands.current().slang == "fr",
+        "French subtitle selection did not settle",
+        pump=reader.pump,
+    )
     assert reader.graph.track_commands.current().slang == "fr"
     assert (
         reader.graph.track_commands.current().language == MAIN_LANG
@@ -838,7 +877,217 @@ def test_cycle_to_a_language_without_a_track_keeps_the_current_track_and_swaps_t
     assert not any(cmd[:2] == ("set_property", "sid") for cmd in reader.graph.ipc.commands)
     assert retokenized == [True]
     assert outcome.status is ProfileSwitchStatus.DEGRADED
-    assert any("no 'fr' subtitle track" in text and kind == "warn" for text, kind in notices)
+    text, kind = notices[-1]
+    assert "no 'fr' subtitle track" in text and kind == "warn"
+
+
+class _HeldFrenchSid(FakeIPC):
+    def __init__(self):
+        super().__init__()
+        self.reply: Future[dict] = Future()
+        self.japanese_reply: Future[dict] | None = None
+        self.props.update({"sid": 1, "pause": True, "track-list": _JA_FR_TRACKS})
+
+    def command_async(self, *args, expected_connection_epoch=None):
+        request = super().command_async(*args, expected_connection_epoch=expected_connection_epoch)
+        if args == ("set_property", "sid", 6):
+            return IPCRequest(request.request_id, request.connection_epoch, self.reply)
+        if args == ("set_property", "sid", 1) and self.japanese_reply is not None:
+            return IPCRequest(request.request_id, request.connection_epoch, self.japanese_reply)
+        return request
+
+
+def test_rejected_primary_switch_warns_and_preserves_lookup_on_the_paused_cue(
+    request, monkeypatch, tmp_path
+):
+    ipc = _HeldFrenchSid()
+    reader = _headless(request, DEFAULT_PROFILE, [DEFAULT_PROFILE, _FR_SUBS], ipc=ipc)
+    graph = reader.graph
+    dictionary = load_set(
+        [term_zip(tmp_path / "target.zip", "Target", [("bonjour", "", ["target definition"])])]
+    )
+    graph.profile.profile.configure_cycle(
+        [DEFAULT_PROFILE, _FR_SUBS], lambda profile: dictionary if profile is _FR_SUBS else None
+    )
+    notices = []
+    monkeypatch.setattr(
+        graph.notifications,
+        "show",
+        lambda text, kind="ok", _seconds=2.8: notices.append((text, kind)),
+    )
+    for name, value in [
+        ("sid", 1),
+        ("pause", True),
+        ("sub-start", 0.0),
+        ("sub-end", 2.0),
+        ("sub-text", "Bonjour"),
+    ]:
+        graph.playback.observe(name, value)
+    graph.cue.settle()
+
+    reader.command(app_bindings.PROFILE_CYCLE_MSG)
+    ipc.reply.set_result({"error": "error setting property"})
+    await_ready(lambda: bool(notices), "Missing profile switch feedback", pump=reader.pump)
+
+    assert notices[-1] == ("profile: fr (fr) · subtitle track change failed", "warn")
+    assert ipc.props["sid"] == graph.track_commands.current().primary_sid == 1
+    assert graph.playback.cue.text == "Bonjour"
+    assert graph.profile.profile.tokenizer.name == "latin"
+    token = graph.subtitle_presentation.cue.current.tokens[0]
+    entry = entry_for_tok(
+        token,
+        token.surface,
+        dict_set=graph.tooltip.word_lookup.dict_set,
+        scorer=graph.profile.scorer,
+    )
+    assert any("target definition" in definition.content for definition in entry.defs)
+
+
+@pytest.mark.usefixtures("_restore_tokenizer_registry")
+def test_late_primary_rejection_leaves_the_newer_profile_alone(request, monkeypatch):
+    register_tokenizer("latin", lambda: _TaggedTokenizer("latin"))
+    ipc = _HeldFrenchSid()
+    reader = _headless(request, DEFAULT_PROFILE, [DEFAULT_PROFILE, _FR_SUBS], ipc=ipc)
+    graph = reader.graph
+    notices = []
+    monkeypatch.setattr(
+        graph.notifications,
+        "show",
+        lambda text, kind="ok", _seconds=2.8: notices.append((text, kind)),
+    )
+    reader.command(app_bindings.PROFILE_CYCLE_MSG)
+    reader.command(app_bindings.PROFILE_CYCLE_MSG)
+    await_ready(
+        lambda: any(text == "profile: default (jp)" for text, _ in notices),
+        "Newer profile did not settle",
+        pump=reader.pump,
+    )
+    before = list(notices)
+
+    ipc.reply.set_result({"error": "error setting property"})
+    reader.pump()
+
+    assert graph.profile.profile.profile is DEFAULT_PROFILE
+    assert graph.track_commands.current().primary_sid == 1
+    assert notices == before
+
+
+def test_latest_profile_accepts_its_sid_when_the_older_sid_echo_arrives_first(request, monkeypatch):
+    ipc = _HeldFrenchSid()
+    ipc.japanese_reply = Future()
+    reader = _headless(request, DEFAULT_PROFILE, [DEFAULT_PROFILE, _FR_SUBS], ipc=ipc)
+    graph = reader.graph
+    notices = []
+    monkeypatch.setattr(
+        graph.notifications,
+        "show",
+        lambda text, kind="ok", _seconds=2.8: notices.append((text, kind)),
+    )
+    graph.playback.observe("sid", 1)
+    reader.command(app_bindings.PROFILE_CYCLE_MSG)
+    reader.command(app_bindings.PROFILE_CYCLE_MSG)
+    assert ("set_property", "sid", 1) in ipc.commands
+    ipc.set_prop("sid", 6)
+    ipc.reply.set_result({"error": "success"})
+    reader.pump()
+    ipc.props["sid"] = 1
+
+    ipc.japanese_reply.set_result({"error": "success"})
+    await_ready(
+        lambda: ("profile: default (jp)", "ok") in notices,
+        "Latest profile did not settle after SID verification",
+        pump=reader.pump,
+    )
+
+    assert graph.track_commands.current().primary_sid == 1
+    assert notices[-1] == ("profile: default (jp)", "ok")
+
+
+@pytest.mark.parametrize("retained_sid", [1, 9], ids=["original", "manual"])
+def test_missing_profile_supersedes_a_pending_primary_write(request, retained_sid):
+    class AppliedFrenchSid(_HeldFrenchSid):
+        def command(self, *args):
+            if args[:2] == ("set_property", "sid"):
+                self.set_prop("sid", args[2])
+            return super().command(*args)
+
+    german = Profile(
+        name="de", langs=ReaderLanguages(main="de", second="en"), tokenizer="latin", slang="de"
+    )
+    ipc = AppliedFrenchSid()
+    ipc.props["track-list"] = [*_JA_FR_TRACKS, {"type": "sub", "id": 9, "lang": "jpn"}]
+    reader = _headless(request, DEFAULT_PROFILE, [DEFAULT_PROFILE, _FR_SUBS, german], ipc=ipc)
+    graph = reader.graph
+    graph.playback.observe("sid", 1)
+    reader.command(app_bindings.PROFILE_CYCLE_MSG)
+    if retained_sid == 9:
+        ipc.set_prop("sid", 9)
+        reader.pump()
+
+    reader.command(app_bindings.PROFILE_CYCLE_MSG)
+    ipc.reply.set_result({"error": "success"})
+    reader.pump()
+
+    assert graph.track_commands.current().slang == "de"
+    assert ipc.props["sid"] == graph.track_commands.current().primary_sid == retained_sid
+
+
+@pytest.mark.parametrize(
+    "reply", [{"error": "property unavailable"}, {"error": "success", "data": 9}]
+)
+def test_failed_primary_verification_warns_after_conflicting_sid(request, monkeypatch, reply):
+    class ConflictingSid(_HeldFrenchSid):
+        def command_async(self, *args, expected_connection_epoch=None):
+            if args == ("get_property", "sid"):
+                verification: Future[dict] = Future()
+                verification.set_result(reply)
+                return IPCRequest(0, 0, verification)
+            return super().command_async(*args, expected_connection_epoch=expected_connection_epoch)
+
+    ipc = ConflictingSid()
+    ipc.props["track-list"] = [*_JA_FR_TRACKS, {"type": "sub", "id": 9, "lang": "jpn"}]
+    reader = _headless(request, DEFAULT_PROFILE, [_FR_SUBS, DEFAULT_PROFILE], ipc=ipc)
+    graph = reader.graph
+    notices = []
+    monkeypatch.setattr(
+        graph.notifications,
+        "show",
+        lambda text, kind="ok", _seconds=2.8: notices.append((text, kind)),
+    )
+    graph.playback.observe("sid", 1)
+    outcome = graph.profile.profile.switch_to(0)
+    assert outcome.status is ProfileSwitchStatus.PENDING
+    graph.playback.observe("sid", 9)
+    ipc.reply.set_result({"error": "success"})
+
+    await_ready(
+        lambda: any("subtitle track change failed" in text for text, _ in notices),
+        "Missing profile switch failure notice",
+        pump=reader.pump,
+    )
+    assert notices[-1] == ("profile: fr (fr) · subtitle track change failed", "warn")
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [("path", "/new-episode.mkv"), ("sid", 9)], ids=["episode", "track"]
+)
+def test_late_primary_acceptance_leaves_the_newer_playback_selection_alone(request, name, value):
+    ipc = _HeldFrenchSid()
+    ipc.props["track-list"] = [*_JA_FR_TRACKS, {"type": "sub", "id": 9, "lang": "jpn"}]
+    reader = _headless(request, DEFAULT_PROFILE, [_FR_SUBS, DEFAULT_PROFILE], ipc=ipc)
+    graph = reader.graph
+    graph.playback.observe("path", "/original-episode.mkv")
+    graph.playback.observe("sid", 1)
+    reader.command(app_bindings.PROFILE_CYCLE_MSG)
+    assert ("set_property", "sid", 6) in ipc.commands
+    graph.playback.observe(name, value)
+    current_sid = graph.track_commands.current().primary_sid
+
+    ipc.reply.set_result({"error": "success"})
+    reader.pump()
+
+    assert graph.track_commands.current().primary_sid == current_sid
+    assert graph.track_commands.current().slang != "fr"
 
 
 @pytest.mark.usefixtures("_restore_tokenizer_registry")
@@ -856,10 +1105,15 @@ def test_same_primary_profile_switch_reestablishes_an_open_translation(request):
     reader.graph.ipc.commands.clear()
 
     outcome = reader.graph.profile.profile.switch_to(1)
+    await_ready(
+        lambda: reader.graph.track_commands.current().second_slang == "de",
+        "German translation selection did not settle",
+        pump=reader.pump,
+    )
 
     tracks = reader.graph.track_commands.current()
     assert (outcome.status, tracks.second_slang, tracks.secondary_sid) == (
-        ProfileSwitchStatus.COMMITTED,
+        ProfileSwitchStatus.PENDING,
         "de",
         8,
     )
@@ -918,11 +1172,20 @@ def test_cycle_back_to_the_default_reselects_its_track_via_base_slang(request, m
     reader.graph.ipc.props["track-list"] = _JA_FR_TRACKS
 
     reader.command(app_bindings.PROFILE_CYCLE_MSG)  # → fr (sid 6)
+    await_ready(
+        lambda: reader.graph.track_commands.current().slang == "fr",
+        "French subtitle selection did not settle",
+        pump=reader.pump,
+    )
     assert reader.graph.track_commands.current().slang == "fr"
 
     reader.command(
         app_bindings.PROFILE_CYCLE_MSG
     )  # wraps → JP default; effective slang = base_slang "jpn" → the jpn track
-
+    await_ready(
+        lambda: reader.graph.track_commands.current().slang == "jpn",
+        "Japanese subtitle selection did not settle",
+        pump=reader.pump,
+    )
     assert reader.graph.track_commands.current().slang == "jpn"
     assert ("set_property", "sid", 1) in reader.graph.ipc.commands

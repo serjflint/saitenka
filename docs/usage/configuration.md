@@ -308,9 +308,15 @@ one side by side. With no profile, everything behaves exactly as before (Japanes
 Define one as `[profiles.<name>]` and activate it with `active_profile = "<name>"` (or `--profile <name>`
 for one launch). A profile's `dicts`/`freq`/`pitch` **replace** the top-level lists (a French profile
 consults only French dictionaries), and a `[profiles.<name>.mine]` table **merges** over `[mine]` so a
-profile can override just the deck and inherit the rest. A non-Japanese language must name its
-`tokenizer` explicitly — there is no silent fallback. The commented `[profiles.french]` block in the
+profile can override just the deck and inherit the rest. Japanese defaults to `unidic`. Supported
+European languages such as French default to `latin`. For languages without a default, set
+`tokenizer` explicitly. The commented `[profiles.french]` block in the
 example file is a complete template.
+
+Set `enabled = false` in a profile’s mining table to disable mining there. An explicit
+`run --mine` or `run --no-mine` takes precedence across profile switches. If the
+saved profile no longer exists, reading remains available and mining is disabled.
+Select an existing profile or run `saitenka profile use` to restore the default.
 
 ### Subtitle study text
 

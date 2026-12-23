@@ -23,6 +23,7 @@ from saitenka.app.mpv_egress import send_correlated
 from saitenka.app.paths import cache_dir
 from saitenka.app.profiles import (
     effective_slang,
+    mining_enabled,
     resolve_launch_identity,
     resolve_profile,
     scope_profile_config,
@@ -47,12 +48,12 @@ log = logging.getLogger(__name__)
 DEMO_LINE = "門前の小僧習わぬ経を読む"
 
 
-def _dict_scoper_for(cfg: dict, profile_cycle):
+def _dict_scoper_for(cfg: dict, profile_cycle, config_for):
     """The live dict re-scoper (#254 W3) for the profile switcher — only when there's more than one
     profile to cycle through (else a switch is inert, so no need to open a DB handle for it)."""
     from saitenka.app.features.profiles.dependencies import make_dict_scoper
 
-    return make_dict_scoper(cfg) if len(profile_cycle) > 1 else None
+    return make_dict_scoper(cfg, config_for=config_for) if len(profile_cycle) > 1 else None
 
 
 @dataclass(frozen=True)
@@ -1026,7 +1027,7 @@ def run_impl(  # noqa: PLR0913  # mirrors cli.run's flat cyclopts signature (the
     anki_decks: str | None,
     freq: list[str] | None,
     pitch: list[str] | None,
-    mine: bool,
+    mine: bool | None,
     mine_deck: str | None,  # None = flag not passed → resolved from the active profile / [mine]
     mine_model: str | None,
     mine_key: str,
@@ -1054,7 +1055,11 @@ def run_impl(  # noqa: PLR0913  # mirrors cli.run's flat cyclopts signature (the
     # effective slang, switcher cycle — resolved in ONE place so run and attach can't drift.
     raw_cfg = load_config(config)
     mine_deck_override, mine_model_override = mine_deck, mine_model
-    ident = resolve_launch_identity(raw_cfg, profile_override=profile, slang=slang)
+    try:
+        ident = resolve_launch_identity(raw_cfg, profile_override=profile, slang=slang)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
     cfg, active_profile, slang, profile_cycle = (
         ident.cfg,
         ident.profile,
@@ -1089,13 +1094,12 @@ def run_impl(  # noqa: PLR0913  # mirrors cli.run's flat cyclopts signature (the
     def _scoped_for(selected):
         return scope_profile_config(raw_cfg, selected)
 
-    def _request_for(selected):
-        selected_cfg = _scoped_for(selected)
+    def _request_for(selected, selected_cfg):
         selected_deck, selected_model = _resolvemine_target(
             selected_cfg, mine_deck_override, mine_model_override
         )
         return RunDepsRequest(
-            mine=mine,
+            mine=mining_enabled(selected_cfg, override=mine),
             mine_deck=selected_deck,
             mine_model=selected_model,
             mine_key=mine_key,
@@ -1113,11 +1117,11 @@ def run_impl(  # noqa: PLR0913  # mirrors cli.run's flat cyclopts signature (the
             scoped_cfg=selected_cfg,
         )
 
-    initial_request = _request_for(active_profile)
+    initial_request = _request_for(active_profile, cfg)
     dict_titles = initial_request.dict_titles
     known_cfg = initial_request.known_cfg
 
-    if not (color or known_cfg or known or dict_titles or mine):
+    if not (color or known_cfg or known or dict_titles or initial_request.mine):
         print(
             "[hint] bare demo: no coloring, no monolingual dicts, no mining. Configure it once with\n"
             "       `saitenka setup`, or edit your config (see overlay.example.toml):\n"
@@ -1244,11 +1248,14 @@ def run_impl(  # noqa: PLR0913  # mirrors cli.run's flat cyclopts signature (the
                 options=opts,
             )
         reader = prepared.live
+        profile_session = prepared.profile
+        reslot = prepared.reslot
         import saitenka.app.features.profiles.dependencies as reader_deps
 
         def dependency_builder_for(selected, _identity):
-            request = _request_for(selected)
-            return _scoped_for(selected), lambda: _build_run_deps(request)
+            scoped = _scoped_for(selected)
+            request = _request_for(selected, scoped)
+            return scoped, lambda: _build_run_deps(request)
 
         def reslot_context_for(selected) -> tuple[dict, RunSubtitleOptions]:
             return _scoped_for(selected), replace(
@@ -1271,7 +1278,7 @@ def run_impl(  # noqa: PLR0913  # mirrors cli.run's flat cyclopts signature (the
                 language=selected.langs.main,
             )
             _start_run_provider_fetch(
-                prepared.reslot,
+                reslot,
                 selected_cfg,
                 video_path,
                 selected_subs,
@@ -1281,18 +1288,23 @@ def run_impl(  # noqa: PLR0913  # mirrors cli.run's flat cyclopts signature (the
                 episode=episode,
             )
 
-        prepared.profile.configure(
+        def effective_for(selected):
+            return _run_effective_config(_request_for(selected, _scoped_for(selected)))
+
+        profile_session.configure(
             profile_cycle,
             dependency_builder_for=dependency_builder_for,
             mining_spec_for=lambda selected, identity: reader_deps.mining_spec_from_config(
-                _run_effective_config(_request_for(selected)), identity, enabled=mine
+                effective_for(selected),
+                identity,
+                enabled=mine,
             ),
-            dict_scoper=_dict_scoper_for(raw_cfg, profile_cycle),
+            dict_scoper=_dict_scoper_for(raw_cfg, profile_cycle, effective_for),
             base_slang=ident.base_slang,
             environment_select=refresh_profile_sources,
         )
     if not (demo_word or screenshot):
-        prepared.profile.load(
+        profile_session.load(
             cfg, prebuilt=deps_future
         )  # the build has been running since pre-launch
 
@@ -1301,7 +1313,7 @@ def run_impl(  # noqa: PLR0913  # mirrors cli.run's flat cyclopts signature (the
             subtitle_startup, slang=slang, second_slang=active_profile.langs.second
         )
     _start_run_provider_fetch(
-        prepared.reslot,
+        reslot,
         cfg,
         video_path,
         subs,
@@ -1312,10 +1324,10 @@ def run_impl(  # noqa: PLR0913  # mirrors cli.run's flat cyclopts signature (the
     )
 
     def _current_reslot_context() -> tuple[dict, RunSubtitleOptions]:
-        return reslot_context_for(prepared.profile.profile.profile)
+        return reslot_context_for(profile_session.profile.profile)
 
     _install_watch_hooks(
-        prepared.reslot,
+        reslot,
         prepared.watch,
         cfg,
         video_path,
@@ -1335,7 +1347,7 @@ def run_impl(  # noqa: PLR0913  # mirrors cli.run's flat cyclopts signature (the
                 screenshot=screenshot,
                 demo_scroll=demo_scroll,
                 demo_translate=demo_translate,
-                mine=mine,
+                mine=initial_request.mine,
                 bulk=bulk,
                 seconds=seconds,
             ),

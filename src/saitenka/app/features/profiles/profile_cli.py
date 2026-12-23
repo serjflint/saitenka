@@ -21,6 +21,7 @@ from saitenka.app.profiles import (
     canonical_language,
     configured_profiles,
     default_tokenizer_for,
+    profile_exists,
     profile_names,  # re-exported: the canonical impl lives on the profiles leaf (cycle-free for doctor)
     resolve_profile,
     scope_config,
@@ -200,6 +201,9 @@ def use(
     from saitenka.app import prompt
     from saitenka.app.init_wizard import write_config
 
+    if not profile_exists(load_config(), name):
+        print(f"no profile named {name!r}")
+        return 1
     write_config(use_proposal(name), confirm=(lambda _p: True) if yes else prompt.confirm)
     return 0
 
