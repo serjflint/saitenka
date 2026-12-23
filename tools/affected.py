@@ -1,17 +1,16 @@
 """Impacted-test selector for the fast inner loop (`poe affected`).
 
-Selects the tests a change can affect, so the edit→feedback cycle runs a subset instead of the full ~32s
-`poe test`. It is NOT a gate — `poe all` / `poe test-ft` is the pre-push safety net, and *that* is what
-guarantees correctness. This only speeds iteration: it soundly over-approximates the STATIC import edges,
-and leaves the dynamic edges (fixtures, runtime imports) to the pre-push full run.
+Use static imports to shorten the edit cycle. Dynamic edges can escape the graph.
+The final gate also runs the independent package suites.
 
 How it works:
   - `ruff analyze graph --direction dependents` gives a ONE-HOP `file → importers` map; we compute the
     reverse-transitive closure ourselves (BFS) — direct dependents alone would drop tests that reach a
     module through an intermediary.
   - A change touching a static-graph blind spot forces a FULL default-tier run: `conftest.py` (fixtures),
-    image goldens, the `.lua` asset, a dynamic-import loader (`importlib`/`entry_points`), config/
-    lockfiles, or the `deinflect` package overlay imports. A source module with no dependent test → FULL.
+    test data, the `.lua` asset, a dynamic-import loader (`importlib`/`entry_points`), config/
+    lockfiles, deinflect, or Python sources under a sibling package's src directory.
+    A source module with no dependent test → FULL.
     `tools/**`, `tool_tests/**`, and `vibe/**` are outside application-test selection; `loop-tools-test`
     owns durable tool changes, while ignored `vibe/**` holds session-only scripts.
   - Residual, left to the pre-push full `poe all` (not chased here): a change to a module `conftest`
@@ -46,17 +45,18 @@ DYNAMIC_IMPORT = (
 CLOSURE_CAP = 20  # above this, the serial subset loses to the parallel full suite — just run full
 
 
-def _git(*args: str) -> list[str]:
-    out = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False)
-    return [ln for ln in out.stdout.splitlines() if ln.strip()]
+def _git_paths(*args: str) -> set[str]:
+    out = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, check=True)
+    return {os.fsdecode(path) for path in out.stdout.split(b"\0") if path}
 
 
 def changed_files(base: str) -> list[str]:
     """Root-relative paths changed vs `base` (HEAD = working tree) plus untracked files."""
-    files = set(_git("diff", "--name-only", base)) | set(
-        _git("ls-files", "--others", "--exclude-standard")
+    # Moving code out of a package must still invalidate the old path.
+    changed = _git_paths(
+        "diff", "-z", "--name-only", "--no-renames", "--end-of-options", base, "--"
     )
-    return sorted(files)
+    return sorted(changed | _git_paths("ls-files", "-z", "--others", "--exclude-standard"))
 
 
 def _is_dynamic(root_path: str) -> bool:
@@ -76,16 +76,22 @@ def classify(changed: list[str]) -> tuple[list[str], set[str], set[str]]:
     changed_tests: set[str] = set()
     for f in changed:
         name = f.rsplit("/", 1)[-1]
-        if f.startswith("deinflect/") or name in {"pyproject.toml", "uv.lock"}:
+        root, _, relative = f.partition("/")
+        package_source = (
+            root not in {"tools", "tool_tests", "vibe", "tests", "src"}
+            and relative.startswith("src/")
+            and f.endswith(".py")
+        )
+        if package_source or f.startswith("deinflect/") or name in {"pyproject.toml", "uv.lock"}:
             full.append(f)  # code dep overlay imports, or a config/lock change
         elif not f.startswith(("src/", "tests/")):
             continue  # docs / tools / vibe / install / .github — outside the application suite
         elif (
             name == "conftest.py"
-            or f.startswith("tests/golden/")
-            or f.endswith(".lua")  # tests file-LOAD tools via importlib — no static edge
+            or (root == "tests" and not f.endswith(".py"))
+            or f.endswith(".lua")
         ):
-            full.append(f)  # fixture injection / data goldens / runtime asset / file-loaded tool
+            full.append(f)
         elif f.endswith(".py"):
             if f.startswith("tests/") and not (ROOT / f).exists():
                 continue
@@ -138,9 +144,11 @@ def select(base: str) -> tuple[list[str] | None, str]:
     if full:
         return None, f"full run — blind-spot change: {full[:3]}"
     src_changed = {f for f in overlay_py if f.startswith("src/")}
-    tests = closure_tests(overlay_py, dependents_graph()) | changed_tests
-    if src_changed and not tests:
-        return None, f"full run — changed source has no dependent test: {sorted(src_changed)[:3]}"
+    graph = dependents_graph()
+    for source in sorted(src_changed):
+        if not closure_tests({source}, graph):
+            return None, f"full run — changed source has no dependent test: {source}"
+    tests = closure_tests(overlay_py, graph) | changed_tests
     # Fixed per-run cost (heavy app import + worker startup) dominates wall-clock, and the full suite
     # parallelises across cores. A large closure run serially loses to that, so above the cap just run
     # full — TIA only wins for genuinely small closures (a leaf edit), where a single-process subset
@@ -168,13 +176,21 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    selected, reason = select(args.base)
+    try:
+        selected, reason = select(args.base)
+    except subprocess.CalledProcessError as exc:
+        ap.error(os.fsdecode(exc.stderr).strip() or str(exc))
     print(f"affected: {reason}", file=sys.stderr)
     if args.base == "HEAD" and reason == "no changes":
         # foot-gun: `--base HEAD` sees only the working tree, so after a commit it reports "no changes"
         # and runs 0 tests — reading as "all clear" though committed branch work went unchecked.
-        ahead = _git("rev-list", "--count", "origin/main..HEAD")
-        n = int(ahead[0]) if ahead and ahead[0].isdigit() else 0
+        ahead = subprocess.run(
+            ["git", "rev-list", "--count", "origin/main..HEAD"],
+            cwd=ROOT,
+            capture_output=True,
+            check=False,
+        )
+        n = int(ahead.stdout) if ahead.returncode == 0 else 0
         if n:
             print(
                 f"  ⚠ working tree clean, but {n} commit(s) ahead of origin/main — run "

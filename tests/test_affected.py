@@ -1,13 +1,10 @@
-"""Unit tests for the `poe affected` selector's pure logic (tools/affected.py).
-
-Covers the two properties that make it sound: the closure is reverse-TRANSITIVE (not one-hop, which
-would drop tests reaching a module through an intermediary), and blind-spot changes route to a FULL run.
-"""
+"""Application test selection and its Git input boundary."""
 
 from __future__ import annotations
 
 import importlib.util
 import shlex
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -80,9 +77,78 @@ def test_classify_routes_blindspots_to_full_source_to_graph_docs_ignored() -> No
     assert all("README" not in f for f in (*full, *overlay_py))
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "saitenka-dict/src/saitenka_dict/translator.py",
+        "ankiconnect-client/src/ankiconnect_client/client.py",
+    ],
+)
+def test_extracted_source_changes_require_the_full_overlay_suite(path: str) -> None:
+    full, _, _ = _mod().classify([path])
+    assert full == [path]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        "tests/fixtures/cli_reference.json",
+        "tests/fixtures/ass_collapse/cases.json",
+        "tests/data/mpv-layout-v3.json",
+    ],
+)
+@pytest.mark.parametrize("other", [[], ["tests/test_affected.py"]])
+def test_test_data_cannot_be_hidden_by_an_unrelated_edit(monkeypatch, data, other):
+    selector = _mod()
+    monkeypatch.setattr(selector, "changed_files", lambda _: [data, *other])
+    monkeypatch.setattr(selector, "dependents_graph", dict)
+    selected, reason = selector.select("HEAD")
+    assert selected is None and data in reason
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(5)
+def test_changed_files_preserve_removed_source_and_untracked_unicode(tmp_path, monkeypatch):
+    selector = _mod()
+    monkeypatch.setattr(selector, "ROOT", tmp_path)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    old = "package/src/reader.py"
+    new = "package/src/読む.py"
+    (tmp_path / old).parent.mkdir(parents=True)
+    (tmp_path / old).write_text("value = 1", encoding="utf-8")
+    subprocess.run(["git", "add", old], cwd=tmp_path, check=True)
+    base = subprocess.check_output(["git", "write-tree"], cwd=tmp_path, text=True).strip()
+    subprocess.run(["git", "mv", old, "example.py"], cwd=tmp_path, check=True)
+    (tmp_path / new).touch()
+
+    assert selector.changed_files(base) == ["example.py", old, new]
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(5)
+def test_invalid_diff_base_cannot_report_a_clean_tree() -> None:
+    with pytest.raises(subprocess.CalledProcessError):
+        _mod().changed_files("HEAD^{")
+
+
 def test_tooling_is_outside_application_selection() -> None:
     a = _mod()
     full, overlay_py, changed_tests = a.classify(
-        ["tools/mutate/run.py", "tool_tests/test_mutate.py", "vibe/session_codemod.py"]
+        [
+            "tools/mutate/run.py",
+            "tool_tests/test_mutate.py",
+            "vibe/session_codemod.py",
+            "vibe/src/experiment.py",
+            "saitenka-dict/README.md",
+        ]
     )
     assert (full, overlay_py, changed_tests) == ([], set(), set())
+
+
+def test_unrepresented_source_cannot_be_hidden_by_an_unrelated_test(monkeypatch):
+    selector = _mod()
+    source = "src/saitenka/app/removed.py"
+    monkeypatch.setattr(selector, "changed_files", lambda _: [source, "tests/test_affected.py"])
+    monkeypatch.setattr(selector, "dependents_graph", dict)
+    selected, reason = selector.select("HEAD")
+    assert selected is None and source in reason

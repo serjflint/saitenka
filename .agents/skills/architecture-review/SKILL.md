@@ -4,7 +4,7 @@ description: >-
   Judge whether the existing architecture is fit for this product through an isolated, code-grounded
   reviewer and explicit quality axes. Use after a migration, before a feature that assumes the current
   shape, when the meters are green but something feels wrong, for “did we pick the right principles”,
-  “is this over-engineered”, “what should we cut”, or on a standing cadence. Produces ranked findings,
+  “is this over-engineered”, “what should we cut”, harness drift, or a recurring review. Produces ranked findings,
   what to keep/delete, an argued principles verdict, and unverifiable claims. NOT for one change or PR
   (contribute), a collaborative multi-slice decision or re-enfolding (architecture-inquiry), a chosen
   conversion plan (plan-migration), or style, naming, and local bugs.
@@ -44,7 +44,7 @@ What it must **not** get is your account of the design. What it must get:
   `docs/` tree and the CLI surface. Those goals are the yardstick for every judgement;
 - **the scope**, stated (below), and **the contract**: this file's §1–§5, `references/axes.md`,
   `references/evidence.md`;
-- **the agenda** — the census's `argued` rows, as suspects (§3.1);
+- **the agenda** — open claims and a sample of settled claims (§3.1);
 - **the environment constraints**, or it will fork-bomb the machine on its first search:
   `.agents/rules/searching.md` (the `grep`/`find`/`rg` shim ban) and `uv run` for everything Python.
   A subagent does not inherit your loaded rules. Restate them in the brief.
@@ -84,6 +84,27 @@ product; do not pad. The two that produce the most and are most often skipped:
   for this product, price the alternatives, and then say where you land. A review that never states
   the case against has not tested the design.
 
+### Challenge the decision
+
+After deriving the product goals, read [the principles](../../../PRINCIPLES.md). Name the
+tradeoff they expose. Before recommending a consequential change, compare two distinct
+[peer approaches](references/peers.md) with the status quo and a smaller alternative.
+Try removing a step on disposable inputs. Record what breaks and what survives. If a
+comparison cannot be verified, keep it open. Ordinary changes need no peer survey.
+
+For a harness review, treat instructions, hooks, tests and gates as candidates for removal.
+Replay a historical failure and a safe neighboring change. Check for duplicate detection
+and challenge one settled claim whose consumer changed. Keep, simplify, replace, retire or
+defer with a reason and a reversal condition. Keep safety constraints fixed during trials.
+On a model change, compare first answers on unseen tasks under matched conditions. Verify
+actual instruction exposure before comparing arms. A shared mandatory prompt precludes a
+stripped comparison. Do not infer cost from text length.
+
+Have an independent critic try to invalidate the proposed disposition with a reachable
+counterexample. Reopen affected conclusions and repeat the challenge after a material change.
+Stop after two independent clean challenges within the stated cases or report incomplete.
+Repeated executions by the author establish reproducibility only.
+
 ## 3. Measure, do not assert
 
 The tools exist so this review is cheap; `poe arch-map` alone feeds four axes.
@@ -111,21 +132,14 @@ ranked as speculation or dropped.
 
 ## 3.1 Give the reviewer an agenda, take one back
 
-A review with no agenda rediscovers the terrain by hand every run and finds whatever it trips over.
-The **claim census** in `.agents/architecture-review/census.json` — each of a module's own statements
-marked `gated` / `tested` / `argued`, by the classes in
-[`references/claim-classes.md`](references/claim-classes.md) — is what points it.
-
-- **In**: hand over the `argued` rows as **claims to attack**, never as findings to confirm. Whether
-  an agenda narrows a reviewer is **open** — one run says no (its two worst findings were off-agenda,
-  and one result was that a *census row was itself wrong*), and one run is one run. So check it every
-  time, and the check is cheap: **if every finding sits on the agenda, the agenda replaced the
-  review** — discard that run and re-run blind before acting on it.
-- **Out**: write the report's "could not verify" rows back as `argued` census rows with their
-  remedies, per the loop's `SPEC.md`. This is the step that makes a cadence mean anything.
-
-Isolation is unchanged. A reviewer handed the answer judges the story — the failure §0 exists to
-prevent. Handed a list of suspects, it does the opposite.
+- **Before discovery**, give the reviewer all in-scope open [claims](references/claim-classes.md)
+  and sample settled ones, favoring changed consumers. Leave one challenge to the reviewer.
+  A sound review may find no new issue.
+- **After discovery**, the coordinator checks the relevant prior decision against current
+  behavior. Use project memory for leads when needed. Separate the accepted tradeoff from
+  any newly observed consequence. Reopen decisions whose assumptions failed.
+- **Before adding guidance**, check why existing guidance missed the case. Correct the
+  owning source and keep case evidence in the [review record](../../architecture-review/SPEC.md).
 
 ## 4. Hold the standard of evidence
 
@@ -138,6 +152,8 @@ counts, or two things sharing a call shape, is a correlation, not a mechanism.
 
 Write it to `.agents/architecture-review/runs/YYYY-MM-DD-<scope>.md` as delivered — never compress a
 finding or drop its discriminator into a summary.
+
+Follow the [run contract](../../architecture-review/SPEC.md) for the delta and cadence.
 
 Scope line · verdict (a few sentences) · findings ranked P0→P3, each with axis, failure scenario,
 discriminator, **age**, remedy · **what is genuinely good**, specifically — an all-negative review is
