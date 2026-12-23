@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797985238032,
+  "lastUpdate": 1798017183579,
   "repoUrl": "https://github.com/serjflint/saitenka",
   "entries": {
     "Saitenka render (synth)": [
@@ -20333,6 +20333,138 @@ window.BENCHMARK_DATA = {
             "name": "scroll: worker preparation median (2x)",
             "value": 2.767308,
             "range": "3 replicas; min 2.7442; max 3.33104; MAD 0.023112",
+            "unit": "ms"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "serjflint@gmail.com",
+            "name": "Sergei Iakhnitskii",
+            "username": "serjflint"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2c133f015f7b637d6eb8034a895c30e1a14736e9",
+          "message": "Merge pull request #601 from serjflint/fix/uninstall-ownership\n\nfix: restrict uninstall to identifiable Saitenka files",
+          "timestamp": "2026-12-23T12:09:35+03:00",
+          "tree_id": "4ed177094e7f374493e065838be799e591107026",
+          "url": "https://github.com/serjflint/saitenka/commit/2c133f015f7b637d6eb8034a895c30e1a14736e9"
+        },
+        "date": 1798017182771,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "synth median render",
+            "value": 19.890352,
+            "range": "3 replicas; min 13.7543; max 20.1758; MAD 0.285457",
+            "unit": "ms"
+          },
+          {
+            "name": "synth p99 render",
+            "value": 21.994417,
+            "range": "3 replicas; min 14.2743; max 22.0738; MAD 0.079409; worst 22.0738",
+            "unit": "ms"
+          },
+          {
+            "name": "subtitles: parse/index/tokenize median",
+            "value": 21.58738,
+            "range": "3 replicas; min 14.6655; max 22.1274; MAD 0.540068",
+            "unit": "ms"
+          },
+          {
+            "name": "subtitles: parse/index/tokenize p95",
+            "value": 22.299389,
+            "range": "3 replicas; min 14.8115; max 22.5446; MAD 0.245244; worst 22.5446",
+            "unit": "ms"
+          },
+          {
+            "name": "dictionary: generated archive import",
+            "value": 17.530459,
+            "range": "3 replicas; min 9.29324; max 18.0415; MAD 0.511031",
+            "unit": "ms"
+          },
+          {
+            "name": "dictionary: exact lookup p95",
+            "value": 0.126206,
+            "range": "3 replicas; min 0.07087; max 0.129149; MAD 0.002943; worst 0.129149",
+            "unit": "ms"
+          },
+          {
+            "name": "click: sidebar redraw p95",
+            "value": 32.51729,
+            "range": "3 replicas; min 25.0563; max 32.6757; MAD 0.158406; worst 32.6757",
+            "unit": "ms"
+          },
+          {
+            "name": "click: backlog write p95",
+            "value": 3.323016,
+            "range": "3 replicas; min 1.93572; max 3.95411; MAD 0.631094; worst 3.95411",
+            "unit": "ms"
+          },
+          {
+            "name": "click: mined-card store p95",
+            "value": 1.854392,
+            "range": "3 replicas; min 0.589245; max 3.22727; MAD 1.26515; worst 3.22727",
+            "unit": "ms"
+          },
+          {
+            "name": "scroll: foreground CPU p95 (1x)",
+            "value": 0.185679,
+            "range": "3 replicas; min 0.159617; max 0.222294; MAD 0.026062; worst 0.222294",
+            "unit": "ms"
+          },
+          {
+            "name": "scroll: foreground elapsed p95 (1x)",
+            "value": 0.525605,
+            "range": "3 replicas; min 0.259437; max 0.562584; MAD 0.036979; worst 0.562584",
+            "unit": "ms"
+          },
+          {
+            "name": "scroll: worker preparation median (1x)",
+            "value": 0.035366,
+            "range": "3 replicas; min 0.027335; max 0.043201; MAD 0.007835",
+            "unit": "ms"
+          },
+          {
+            "name": "scroll: foreground CPU p95 (1.5x)",
+            "value": 0.323769,
+            "range": "3 replicas; min 0.265426; max 0.330847; MAD 0.007078; worst 0.330847",
+            "unit": "ms"
+          },
+          {
+            "name": "scroll: foreground elapsed p95 (1.5x)",
+            "value": 0.526554,
+            "range": "3 replicas; min 0.398567; max 0.556916; MAD 0.030362; worst 0.556916",
+            "unit": "ms"
+          },
+          {
+            "name": "scroll: worker preparation median (1.5x)",
+            "value": 3.648251,
+            "range": "3 replicas; min 2.51708; max 3.68423; MAD 0.035981",
+            "unit": "ms"
+          },
+          {
+            "name": "scroll: foreground CPU p95 (2x)",
+            "value": 0.56604,
+            "range": "3 replicas; min 0.514789; max 0.570444; MAD 0.004404; worst 0.570444",
+            "unit": "ms"
+          },
+          {
+            "name": "scroll: foreground elapsed p95 (2x)",
+            "value": 0.996079,
+            "range": "3 replicas; min 0.698123; max 1.25938; MAD 0.263305; worst 1.25938",
+            "unit": "ms"
+          },
+          {
+            "name": "scroll: worker preparation median (2x)",
+            "value": 3.624765,
+            "range": "3 replicas; min 2.59768; max 3.69631; MAD 0.071546",
             "unit": "ms"
           }
         ]
