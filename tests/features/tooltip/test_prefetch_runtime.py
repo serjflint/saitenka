@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -140,7 +141,8 @@ def test_close_cancels_work_and_rejects_new_admission() -> None:
     assert not prefetch.schedule(state, [(0, _item(state.gen, "新"))], lambda _completion: None)
 
 
-def test_superseded_work_never_enters_the_backend() -> None:
+@pytest.mark.parametrize("during_probe", [False, True])
+def test_superseded_work_never_enters_the_backend(*, during_probe: bool) -> None:
     called = False
 
     class _Backend:
@@ -149,8 +151,13 @@ def test_superseded_work_never_enters_the_backend() -> None:
             called = True
             return True
 
-    work = prefetch.PrefetchWork(_item(1, "古"), None, threading.Event())
-    work.superseded.set()
+    superseded = threading.Event()
+    item = _item(1, "古", full=True)
+    if during_probe:
+        item = replace(item, phrase_probe=superseded.set)
+    else:
+        superseded.set()
+    work = prefetch.PrefetchWork(item, None, superseded)
 
     assert prefetch.run_prefetch(work, threading.Event(), _Backend()) is False
     assert called is False

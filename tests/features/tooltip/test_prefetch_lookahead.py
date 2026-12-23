@@ -105,6 +105,38 @@ def _submitted_items(r, monkeypatch):
     return submitted
 
 
+@pytest.mark.integration
+@pytest.mark.timeout(5)
+def test_prefetch_prepares_the_phrase_and_standalone_heads(monkeypatch):
+    from util import await_ready
+
+    reader = _reader(monkeypatch, lookahead=0, props={"pause": True})
+    dictionary = reader.graph.profile.profile.dict_set
+    monkeypatch.setattr(dictionary, "has_term", lambda term: term == "猫の手", raising=False)
+
+    def entry(token, inflected=None, *, extra_terms=()):  # noqa: ARG001 -- dictionary protocol
+        return Entry(headword=token.surface, reading="ねこのて" if extra_terms else "単語")
+
+    monkeypatch.setattr(dictionary, "entry_for", entry)
+    reader.graph.playback.observe("sub-text", "猫の手")
+    reader.graph.cue.settle()
+    tooltip = reader.graph.tooltip
+    tooltip.start_prefetch()
+
+    tooltip.update_prefetch()
+
+    await_ready(
+        lambda: tooltip.prefetch_snapshot.succeeded >= 2,
+        "current cue did not finish warming",
+        pump=reader.pump,
+    )
+    cat, _, hand = tooltip.prefetch_ports.tokens
+    assert not tooltip.has_cached_panel(tooltip.panel_key(cat, "猫"))
+    key = tooltip.panel_key(cat, "猫", phrase=("猫の手",))
+    assert tooltip.surface_state().panel_cache.get(key).reading == "ねこのて"
+    assert tooltip.has_cached_panel(tooltip.panel_key(hand, "手"))
+
+
 def test_lookahead_warms_the_next_cues_words(monkeypatch):
     r = _reader(monkeypatch, lookahead=2)
     r.graph.cue.set_subtitle("本を読む")  # cue 1
@@ -138,7 +170,7 @@ def test_study_rules_reach_both_speculative_dictionary_and_head_scoring():
         tokens=[],
         styles=[],
         tokenizer=UnidicTokenizer(),
-        inflected=lambda _index: "",
+        lines=[],
         is_mined=lambda _token: False,
         study_rules=StudyRules(speaker_labels=True, annotations=True, music=True),
     )

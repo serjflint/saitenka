@@ -323,7 +323,7 @@ def hover_key(ports: TipPorts, lookup: WordLookup, index: int) -> HoverMetadataK
     tooltip, with nothing failing at the seam.
     """
     return HoverMetadataKey(
-        lookup.prefetch_gen,
+        lookup.interaction_generation,
         lookup.dependency_gen,
         lookup.mined.generation,
         lookup.cue_identity,

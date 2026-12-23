@@ -9,6 +9,7 @@ logs.
 
 ### Fixed
 
+- Pausing playback while a tooltip loads no longer cancels the hover. Saitenka now prepares phrase definitions in advance.
 - Mining counts confirmed Anki writes and warns when the result is uncertain or the local scene link cannot be saved.
 - Reimporting a loaded dictionary refreshes subsequent lookups, including tooltip images.
   Moving within a word retries a failed hover lookup.

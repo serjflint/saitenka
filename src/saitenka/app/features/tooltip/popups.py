@@ -176,7 +176,7 @@ class WordLookup:
     tokenizer: Tokenizer
     dict_set: object
     mined: MinedSnapshot
-    prefetch_gen: int
+    interaction_generation: int
     dependency_gen: int
     cue_identity: object
     deferred: bool

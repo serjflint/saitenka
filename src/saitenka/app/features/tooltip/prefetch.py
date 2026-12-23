@@ -5,7 +5,8 @@ from __future__ import annotations
 import heapq
 import logging
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from itertools import islice
 from typing import TYPE_CHECKING, Protocol
 
@@ -45,21 +46,15 @@ _MAX_CANDIDATE_CHARS = 16_384
 
 @dataclass(frozen=True, slots=True)
 class PrefetchItem:
-    """One speculative background job for ``token``: either a FULL panel render (``full=True``,
-    when the user is *engaged* — paused or hovering the video, a hover is imminent) or a cheap
-    dict-only WARM (``full=False``): just decode+cache each dictionary's semantic entry for this word,
-    skipping layout/drawing entirely. Warm jobs run for every new subtitle line regardless of
-    engagement — genuinely idle CPU time while the line is only being watched/listened to, not yet
-    looked at — so that the JSON-decode cost (the single biggest cost in a `--stress` profile, see
-    decoded-entry LRU) is usually already paid by the time a hover actually happens.
-
-    ``gen`` fences stale work. ``mined`` is resolved from the admitted mined-set snapshot."""
+    """Resolve the current occurrence on its worker before preparing the panel."""
 
     gen: int
     token: Token
     inflected: str
     mined: bool
     full: bool = True
+    phrase_terms: tuple[str, ...] = ()
+    phrase_probe: Callable[[], tuple[list[str], int, int] | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,15 +174,17 @@ def run_prefetch(work: object, cancelled: threading.Event, backend: PrefetchBack
         jobs = candidate_jobs(work.item.ports, work.item.head, work.item.gen, should_cancel)
         return [] if should_cancel() else jobs
     try:
+        item = work.item
+        if isinstance(item, PrefetchItem) and item.phrase_probe is not None:
+            found = item.phrase_probe()
+            item = replace(item, phrase_terms=tuple(found[0]) if found else (), phrase_probe=None)
+            if should_cancel():
+                return False
         kind = (
-            "head_ahead"
-            if isinstance(work.item, HeadPrefetchItem)
-            else "head"
-            if work.item.full
-            else "warm"
+            "head_ahead" if isinstance(item, HeadPrefetchItem) else "head" if item.full else "warm"
         )
         with otel_metrics.traced("prefetch_decode", kind=kind):
-            return backend.run(work.item, work.context, should_cancel)
+            return backend.run(item, work.context, should_cancel)
     except Exception:
         log.debug("speculative prefetch failed", exc_info=True)
         raise
@@ -377,10 +374,11 @@ class PrefetchPorts:
     tokens: list[Token]
     styles: object
     tokenizer: Tokenizer
-    inflected: Callable[[int], str]
+    lines: Sequence[Sequence[Token]]
     is_mined: Callable[[Token], bool]
     study_rules: StudyRules = DISABLED
     terms_exist: Callable[[Sequence[str]], set[str]] | None = None
+    has_term: Callable[[str], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,24 +408,16 @@ def update_prefetch(
     head: HeadProbe,
     context: object,
     on_finished: Callable[[EffectFinished], None],
-) -> None:
-    """Queue the current line's content words for background work every time the line (or engagement)
-    changes — *engaged* (paused OR the cursor over the video) gets a viewport-first HEAD render (a
-    hover is imminent); otherwise a cheap dict-only WARM (``full=False``): the video is just playing, but
-    that's exactly the idle time to pay the JSON-decode cost. N+1 words go first. On any change bump
-    the generation so in-flight renders are dropped; tokens pass by value (frozen), so a line change
-    can't make a worker read stale state.
-
-    With ``prefetch_lookahead`` set, the next few cues' words are then WARMED too (dict-only) so the
-    first hover after the line advances is already decoded."""
-    if not ports.enabled:
-        return
+) -> bool:
+    """Reschedule speculation and report whether it replaced a previous cue."""
     key = (ports.cues.text, ports.engaged)
-    if key == state.key:
-        return
+    if not ports.enabled or key == state.key:
+        return False
+    cue_changed = state.key is not None and state.key[0] != ports.cues.text
     state.key = key
     gen = state.cancel()
     schedule(state, [(0, CandidateScan(gen, ports, head))], on_finished, context=context)
+    return cue_changed
 
 
 def candidate_jobs(
@@ -437,16 +427,24 @@ def candidate_jobs(
     should_cancel: Callable[[], bool] = lambda: False,
 ) -> list[tuple[int, PrefetchItem | HeadPrefetchItem]]:
     cands = _candidates(ports.tokens, ports.styles, ports.tokenizer)
+    boundaries = study_text.lookup_boundaries(ports.lines) if ports.study_rules.enabled else ()
     jobs: list[tuple[int, PrefetchItem | HeadPrefetchItem]] = []
     for _, i, t in cands:
         if should_cancel():
             return []
-        jobs.append(
-            (
-                0 if ports.engaged else 2,
-                PrefetchItem(gen, t, ports.inflected(i), ports.is_mined(t), ports.engaged),
+        probe = None
+        if ports.engaged and ports.has_term is not None and len(ports.tokens) > 1:
+            probe = partial(
+                study_text.phrase_terms,
+                ports.tokenizer,
+                ports.tokens,
+                i,
+                ports.has_term,
+                boundaries,
             )
-        )
+        inflected = study_text.inflected(ports.tokenizer, ports.tokens, i, boundaries)
+        item = PrefetchItem(gen, t, inflected, ports.is_mined(t), ports.engaged, phrase_probe=probe)
+        jobs.append((0 if ports.engaged else 2, item))
     if ports.cues.lookahead > 0:
         jobs.extend(
             _lookahead_items(

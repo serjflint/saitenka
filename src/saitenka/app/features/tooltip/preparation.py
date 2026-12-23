@@ -293,13 +293,14 @@ class TooltipPreparationController:
         self.config = config
         self.cache = PersistentHeadCache(config)
         self._prefetch = prefetch.PrefetchState(config.head_queue_max)
+        self._interaction_generation = 0
         self._prefetch_backend = _PreparationBackend(self.cache)
         self._mask_activation = mask_atlas_startup.ActivationState()
         self._mask_submit = mask_atlas_startup.configure_runtime_job(ipc)
 
     @property
     def generation(self) -> int:
-        return self._prefetch.gen
+        return self._interaction_generation
 
     @property
     def snapshot(self) -> prefetch.PrefetchSnapshot:
@@ -311,7 +312,8 @@ class TooltipPreparationController:
 
     def cancel(self) -> int:
         """Invalidate all work admitted against an earlier interaction fact."""
-        return self._prefetch.cancel()
+        self._interaction_generation = self._prefetch.cancel()
+        return self._interaction_generation
 
     def invalidate_dependencies(self, tooltip: TooltipController) -> None:
         """Retire every tooltip artifact derived from replaced collaborators."""
@@ -337,15 +339,11 @@ class TooltipPreparationController:
         inputs: TooltipPreparationInputs,
         on_finished: Callable[[EffectFinished], None],
     ) -> bool:
-        before = self._prefetch.gen
-        prefetch.update_prefetch(
-            self._prefetch,
-            ports,
-            head,
-            inputs,
-            on_finished,
-        )
-        return self._prefetch.gen != before
+        # Mouse entry can reschedule speculation while its own hover is still composing.
+        changed = prefetch.update_prefetch(self._prefetch, ports, head, inputs, on_finished)
+        if changed:
+            self._interaction_generation = self._prefetch.gen
+        return changed
 
     def finish(
         self, completion: EffectFinished, on_finished: Callable[[EffectFinished], None]
@@ -354,6 +352,7 @@ class TooltipPreparationController:
 
     def close_prefetch(self) -> None:
         prefetch.close(self._prefetch)
+        self._interaction_generation = self._prefetch.gen
 
     def request_mask_atlas(self, on_finished: Callable[[EffectFinished], None]) -> None:
         mask_atlas_startup.request(
@@ -453,8 +452,9 @@ class _PreparationBackend:
         if should_cancel():
             return False
         if isinstance(item, prefetch.HeadPrefetchItem) or item.full:
+            terms = item.phrase_terms if isinstance(item, prefetch.PrefetchItem) else ()
             key = tooltip_panel.panel_key(
-                context.panels, item.token, item.inflected, mined=item.mined
+                context.panels, item.token, item.inflected, mined=item.mined, phrase=terms
             )
             panel = tooltip_panel.panel_for(
                 context.panels,
@@ -462,6 +462,7 @@ class _PreparationBackend:
                 item.inflected,
                 min_h=context.panels.cap,
                 mined=item.mined,
+                extra_terms=key.phrase_terms,
                 group_mined=key.group_mined,
             )
             if should_cancel():

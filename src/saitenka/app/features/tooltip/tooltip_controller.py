@@ -443,7 +443,7 @@ class TooltipController:
             tokenizer=view.tokenizer,
             dict_set=view.dictionary,
             mined=view.mined,
-            prefetch_gen=self._preparation.generation,
+            interaction_generation=self._preparation.generation,
             dependency_gen=annotation.dependency_generation,
             cue_identity=annotation.identity,
             deferred=self.metadata_deferred,
@@ -607,7 +607,6 @@ class TooltipController:
         navigation = view.navigation
         cue = view.cue
         mined = view.mined.snapshot()
-        tokens = list(cue.tokens)
         return prefetch.PrefetchPorts(
             enabled=bool(self._preparation.config.enabled and view.dictionary is not None),
             engaged=bool(self._session().read_playback("pause")) or self._mouse_engaged,
@@ -617,18 +616,14 @@ class TooltipController:
                 navigation.nav_idx,
                 self._preparation.config.cue_lookahead,
             ),
-            tokens=tokens,
+            tokens=list(cue.tokens),
+            lines=cue.lines,
             styles=cue.styles,
             tokenizer=view.tokenizer,
-            inflected=lambda index: study_text.inflected(
-                view.tokenizer,
-                tokens,
-                index,
-                study_text.lookup_boundaries(cue.lines) if view.study_rules.enabled else (),
-            ),
             is_mined=lambda token: tooltip_panel.is_mined(token, mined),
             study_rules=view.study_rules,
             terms_exist=getattr(view.dictionary, "terms_exist", None),
+            has_term=getattr(view.dictionary, "has_term", None),
         )
 
     @property
