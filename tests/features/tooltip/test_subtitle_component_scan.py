@@ -89,7 +89,7 @@ def test_visible_scan_does_not_see_through_popups_or_outside_the_window(make_ses
     assert hit is None
 
 
-@pytest.mark.parametrize("move", ["stay", "leave", "cue"])
+@pytest.mark.parametrize("move", ["stay", "leave", "cue", "reimport"])
 def test_deferred_component_lookup_rechecks_the_pointer(make_session, move):
     reader = component_session(make_session)
     ui = Driver(reader)
@@ -111,6 +111,8 @@ def test_deferred_component_lookup_rechecks_the_pointer(make_session, move):
         reader.graph.tooltip.tip_ports, reader.graph.tooltip.panel_ports, deferred, cell
     )
     result = hover_metadata.run_metadata(requests[0], threading.Event())
+    if move == "reimport":
+        result = replace(result, key=replace(result.key, dictionary_revision="retired"))
     if move == "leave":
         ui.leave()
     elif move == "cue":
@@ -120,7 +122,7 @@ def test_deferred_component_lookup_rechecks_the_pointer(make_session, move):
     nested_popup.apply_nested_metadata(
         reader.graph.tooltip.tip_ports,
         reader.graph.tooltip.panel_ports,
-        reader.graph.tooltip.word_lookup,
+        deferred if move == "reimport" else reader.graph.tooltip.word_lookup,
         result,
     )
 
@@ -128,3 +130,9 @@ def test_deferred_component_lookup_rechecks_the_pointer(make_session, move):
     assert (nested.state is not None) is (move == "stay")
     if move == "stay":
         assert nested.token.surface == "遂げたい"
+    if move == "reimport":
+        retry = hover_metadata.run_metadata(requests[1], threading.Event())
+        nested_popup.apply_nested_metadata(
+            reader.graph.tooltip.tip_ports, reader.graph.tooltip.panel_ports, deferred, retry
+        )
+        assert reader.graph.tooltip.surface_state().nest.token.surface == "遂げたい"

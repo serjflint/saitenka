@@ -1,6 +1,7 @@
 """Episode analysis runs off-thread and its overlay never mutates playback."""
 
 import threading
+from collections import UserDict
 
 import pytest
 from saitenka_subtitles import Cue, CueIndex
@@ -159,6 +160,47 @@ def test_track_analysis_completes_while_overlay_is_closed(analysis_reader, tmp_p
     assert reader.graph.analysis.status == "Ready"
     assert not reader.graph.analysis.open
     assert overlay_frame(reader.graph.ipc, OverlayId.ANALYSIS) is None
+
+
+def test_track_admission_does_not_enumerate_vocabulary(analysis_reader, tmp_path):
+    class LookupOnly(UserDict):
+        def __iter__(self):
+            raise AssertionError("track admission scanned the vocabulary")
+
+    known = analysis_reader.graph.profile.scorer.known
+    known.by_surface = LookupOnly(known.by_surface)
+    _load_episode(analysis_reader, tmp_path)
+    _finish(analysis_reader)
+    assert "本" in analysis_reader.graph.analysis.result.cues[0].known_lemmas
+
+
+def test_late_analysis_cannot_repopulate_the_cache_after_vocabulary_change(make_session, tmp_path):
+    held = []
+
+    class HoldFirstAnalysis(FakeIPC):
+        def submit_runtime_job(self, **kwargs):
+            if kwargs["lane"] == analysis_controller.LANE and not held:
+                finish = kwargs["on_finished"]
+                kwargs["on_finished"] = lambda event: held.append(lambda: finish(event))
+            return super().submit_runtime_job(**kwargs)
+
+    reader = make_session(
+        HoldFirstAnalysis(),
+        services=SessionServices(scorer=Coloring(Scorer(known=KnownWords.from_set(["本"])))),
+    )
+    reader.graph.track_commands.declare(SubtitleStartupConfigured(1, None, "jp", "ja,jpn,jp"))
+    _load_episode(reader, tmp_path)
+    await_ready(lambda: bool(held), "first analysis did not finish", pump=reader.pump)
+    profile = reader.graph.profile
+    profile.accept(
+        DependencyBundle(profile.identity, scorer=Coloring(Scorer(known=KnownWords.from_set([]))))
+    )
+    _finish(reader)
+    assert "本" in reader.graph.analysis.result.unknown_lemmas
+
+    held[0]()
+    _toggle(reader)
+    assert "本" in reader.graph.analysis.result.unknown_lemmas
 
 
 def test_dependency_loading_defers_analysis_until_vocabulary_arrives(analysis_reader, tmp_path):

@@ -56,12 +56,6 @@ class EpisodeAnalysis:
     frequency_distribution: Distribution | None
 
 
-@dataclass(frozen=True, slots=True)
-class AnalysisKey:
-    subtitle: str
-    vocabulary: str
-
-
 def _tokens(text: str, tokenizer: Tokenizer, rules: StudyRules = DISABLED) -> list[Token]:
     normalized = text.replace("\\N", "\n").replace("\r", "")
     return [
@@ -199,32 +193,10 @@ def _digest(parts) -> str:
     return h.hexdigest()
 
 
-def analysis_key(
-    index: CueIndex, scorer: Coloring | None, rules: StudyRules = DISABLED
-) -> AnalysisKey:
+def analysis_key(index: CueIndex, rules: StudyRules = DISABLED) -> str:
+    """Track identity within one vocabulary snapshot."""
     subtitle = _digest((cue.start, cue.end, cue.text) for cue in index.cues)
-    if rules != DISABLED:
-        subtitle = _digest((subtitle, rules))
-    if scorer is None:
-        return AnalysisKey(subtitle, "no-scorer")
-    known = tuple(
-        (surface, tuple(sorted(readings)))
-        for surface, readings in sorted(scorer.known.by_surface.items())
-    )
-    snap = scorer.fsrs_snap
-    fsrs = (
-        (
-            tuple(
-                (surface, tuple(sorted(states.items())))
-                for surface, states in sorted(snap.by_surface.items())
-            ),
-            tuple(sorted(snap.readings.items())),
-        )
-        if snap
-        else ()
-    )
-    vocabulary = _digest((known, tuple(sorted(scorer.known.readings)), fsrs))
-    return AnalysisKey(subtitle, vocabulary)
+    return subtitle if rules == DISABLED else _digest((subtitle, rules))
 
 
 def cue_result(result: EpisodeAnalysis | None, cue_index: int) -> CueAnalysis | None:

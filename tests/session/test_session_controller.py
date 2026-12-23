@@ -2173,7 +2173,10 @@ def test_preview_image_click_toggles_zoom():
 def test_preview_close_button_dismisses():
     ipc = FakeIPC()
     r = _preview_reader(ipc)
-    _point_at(r, r.graph.preview.panel.close_rect).click()
+    pointer = _point_at(r, r.graph.preview.panel.close_rect)
+    r.graph.playback.install_seed({"mouse-pos": ipc.props["mouse-pos"]})
+    ipc.props["mouse-pos"] = {"x": 0, "y": 0}
+    pointer.click()
     assert r.graph.preview.panel.rect is None and not r.graph.preview.state.open
 
 

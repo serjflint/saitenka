@@ -57,7 +57,7 @@ log = logging.getLogger(__name__)
 # layout, the compositor's pixel output) — an old row then can't match a new config_sig, so a format
 # change invalidates the whole cache instead of serving stale pixels. Theme is folded in here rather
 # than hashed per-panel because it is a process-wide constant today (the default theme).
-_FORMAT_VERSION = 3
+_FORMAT_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS heads (
@@ -109,8 +109,12 @@ class CompressedView:
     def nbytes(self) -> int:
         return len(self.blob)
 
-    def inflate(self) -> LoadedView:
-        arr = np.frombuffer(zlib.decompress(self.blob), dtype=np.uint8).reshape(self.h, self.w, 4)
+    def inflate(self) -> LoadedView | None:
+        try:
+            data = zlib.decompress(self.blob)
+            arr = np.frombuffer(data, dtype=np.uint8).reshape(self.h, self.w, 4)
+        except (ValueError, zlib.error):
+            return None
         return LoadedView(self.view_h, self.overscan, self.full_h, arr)
 
 

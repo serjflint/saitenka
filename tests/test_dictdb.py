@@ -265,3 +265,126 @@ def test_occurrence_based_preserves_count_in_display(tmp_path):
         .fetchone()
     )
     assert (rank, disp) == (1, "9000")
+
+
+@pytest.mark.parametrize(
+    "bank",
+    [
+        [],
+        [[]],
+        None,
+        [["", "", "", "", 0, ["no headword"]]],
+        [["　", "ねこ", "", "", 0, ["blank headword"]]],
+        [["犬", "いぬ", "", "", 0, None]],
+        [["犬", "", "", "", 0, []]],
+        [["犬", "", "", "", 0, [None]]],
+        [["犬", "", "", "", 0, [["ignored envelope"]]]],
+        [["犬", "", "", "", 0, [{"type": "image", "path": "dog.png"}]]],
+        [["犬", "", "", "", 0, [{"type": "structured-content", "content": [" "]}]]],
+        *[
+            [["犬", "", "", "", 0, [{"type": "structured-content", "content": node}]]]
+            for node in (
+                {"tag": "div", "style": "invalid", "content": "dog"},
+                {"tag": "br", "content": "dog"},
+                {"tag": "table", "content": {"tag": "span", "content": "dog"}},
+            )
+        ],
+    ],
+)
+def test_unusable_replacement_retains_definitions(tmp_path, bank, capsys):
+    from saitenka.app.commands.dictionaries import import_dicts
+
+    db = DictionaryDb.open()
+    path = tmp_path / "d.zip"
+    row = db.import_zip(_term_zip(path, "D", [["猫", "ねこ", ["cat"]]]), imported_at=AT)
+    _meta_zip(path, "D", "freq", [["猫", 3]])
+    if bank is not None:
+        with zipfile.ZipFile(path, "a") as archive:
+            archive.writestr("term_bank_1.json", json.dumps(bank))
+
+    assert import_dicts([str(path)], yes=True) == 1
+    assert "no usable terms" in capsys.readouterr().err
+    assert DictionaryDb.open(db.path).dict_counts(row.id)["entries"] == 1
+
+
+@pytest.mark.parametrize(
+    "gloss",
+    [
+        "dog",
+        {"type": "structured-content", "content": {"tag": "div", "content": "dog"}},
+        {
+            "type": "structured-content",
+            "content": {
+                "tag": "table",
+                "content": {"tag": "tr", "content": {"tag": "td", "content": "dog"}},
+            },
+        },
+    ],
+)
+def test_replacement_skips_blank_headword_and_keeps_later_bank(tmp_path, gloss):
+    from saitenka.app.commands.dictionaries import import_dicts
+    from saitenka.app.dictionary import DictionarySet
+
+    db = DictionaryDb.open()
+    path = tmp_path / "d.zip"
+    db.import_zip(_term_zip(path, "D", [["猫", "ねこ", ["cat"]]]), imported_at=AT)
+    _term_zip(path, "D", [["", "ねこ", ["bad"]]])
+    with zipfile.ZipFile(path, "a") as archive:
+        archive.writestr("term_bank_2.json", json.dumps([["犬", "", "", "", 0, [gloss]]]))
+
+    assert import_dicts([str(path)], yes=True) == 0
+    current = DictionarySet.from_db(DictionaryDb.open(db.path), ["D"])
+    assert current.has_term("犬") and not current.has_term("ねこ") and not current.has_term("猫")
+
+
+def test_headword_only_dictionary_can_still_be_updated(tmp_path):
+    from saitenka.app.dictionary import DictionarySet
+
+    db = DictionaryDb.open()
+    path = tmp_path / "d.zip"
+    db.import_zip(_term_zip(path, "D", [["猫", "", []]]), imported_at=AT)
+    db.import_zip(_term_zip(path, "D", [["犬", "", []]]), imported_at=AT)
+    current = DictionarySet.from_db(DictionaryDb.open(db.path), ["D"])
+    assert current.has_term("犬") and not current.has_term("猫")
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_image_only_replacement_requires_a_decodable_image(tmp_path, monkeypatch, valid):
+    from io import BytesIO
+
+    from PIL import Image
+
+    from saitenka.app.commands.dictionaries import import_dicts
+    from saitenka.app.dictionary import DictionarySet
+
+    monkeypatch.setattr("saitenka.app.dictdb._svg_rasterizer", lambda: lambda *_: None)
+
+    db = DictionaryDb.open()
+    path = tmp_path / "d.zip"
+    db.import_zip(_term_zip(path, "D", [["猫", "", ["cat"]]]), imported_at=AT)
+    previous, _ = db.resolve(["D"])
+    assert db.media_for(previous[0].id, ["dog.png"]) == {}
+    _term_zip(path, "D", [["犬", "", [{"type": "image", "path": "dog.png"}]]])
+    image = BytesIO()
+    Image.new("RGB", (2, 2)).save(image, "PNG")
+    with zipfile.ZipFile(path, "a") as archive:
+        archive.writestr("dog.png", image.getvalue() if valid else b"corrupt")
+
+    assert import_dicts([str(path)], yes=True) == (0 if valid else 1)
+    current = DictionaryDb.open(db.path)
+    assert DictionarySet.from_db(current, ["D"]).has_term("犬" if valid else "猫")
+    if valid:
+        rows, _ = db.resolve(["D"])
+        assert db.media_for(rows[0].id, ["dog.png"]) == {"dog.png": image.getvalue()}
+
+
+def test_reimport_keeps_headwords_with_null_readings(tmp_path):
+    from saitenka.app.dictionary import DictionarySet
+
+    db = DictionaryDb.open()
+    path = tmp_path / "d.zip"
+    db.import_zip(_term_zip(path, "D", [["猫", "", ["cat"]]]), imported_at=AT)
+    terms = [["猫", None, ["cat"]], ["犬", "いぬ", ["dog"]]]
+    db.import_zip(_term_zip(path, "D", terms), imported_at=AT)
+    current = DictionarySet.from_db(db, ["D"])
+    assert current.has_term("猫") and current.has_term("犬")

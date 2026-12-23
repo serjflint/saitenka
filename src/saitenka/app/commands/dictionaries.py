@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 import cyclopts
+from saitenka_dict import DictionaryArchiveError
 
 
 def _print_legacy_note() -> None:  # pragma: no cover — cosmetic, filesystem-dependent
@@ -57,6 +58,9 @@ def import_dicts(
     bar = BuildBar()
     try:
         cfg = import_zips(zips, imported_at=datetime.now(UTC).isoformat(), progress=bar.update)
+    except DictionaryArchiveError as error:
+        print(f"import failed: {error}", file=sys.stderr)
+        return 1
     finally:
         bar.close()
     finalize_import(cfg, confirm=(lambda _p: True) if yes else prompt.confirm)
@@ -162,6 +166,9 @@ def import_dictionaries(
                 imported_at=datetime.now(UTC).isoformat(),
                 progress=bar.update,
             )
+        except DictionaryArchiveError as error:
+            print(f"import failed: {error}", file=sys.stderr)
+            return 1
         finally:
             bar.close()
 

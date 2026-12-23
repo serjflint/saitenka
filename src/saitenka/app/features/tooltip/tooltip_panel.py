@@ -96,6 +96,7 @@ class PanelKey(NamedTuple):
     # Longer multi-token phrase terms stacked above the bare word (数ある over 数); part of the key so
     # the same word hovered mid-phrase vs standalone caches distinctly. () when no longer term.
     phrase_terms: tuple[str, ...] = ()
+    dictionary_revision: str = ""
 
 
 def panel_key(
@@ -124,6 +125,7 @@ def panel_key(
         else group_mined,
         # the stacked phrase terms are part of the base panel's identity (数 alone vs 数 under 数ある)
         phrase,
+        getattr(ports.style.dict_set, "revision", ""),
     )
 
 

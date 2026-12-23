@@ -11,14 +11,17 @@ from typing import TYPE_CHECKING, Protocol
 
 from saitenka import otel_metrics
 from saitenka.app import study_text
+from saitenka.app.features.annotation.jobs import AnnotationInputs, annotate
 from saitenka.app.perf import gil_disabled
 from saitenka.app.study_text import DISABLED, StudyRules
+from saitenka.app.token_cache import cue_key, event_lines
 from saitenka.runtime import EffectFinished, EffectOutcome, Owner
 from saitenka.runtime.jobs import JobLanePolicy
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
+    from saitenka_subtitles import CueIndex
     from saitenka_tokenize.japanese import Token
     from saitenka_tokenize.registry import Tokenizer
 
@@ -377,6 +380,7 @@ class PrefetchPorts:
     inflected: Callable[[int], str]
     is_mined: Callable[[Token], bool]
     study_rules: StudyRules = DISABLED
+    terms_exist: Callable[[Sequence[str]], set[str]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -466,7 +470,7 @@ class LookaheadCues:
     """Which cues to warm ahead of the current one. One value, because these four are read together
     and a mismatched set warms the wrong line — `preferred` only means anything against `index`."""
 
-    index: object
+    index: CueIndex | None
     text: str
     nav_index: int
     lookahead: int
@@ -526,16 +530,23 @@ def _head_priority(verdict: TokenVerdict) -> int | None:
 
 
 def _head_prefetch_candidate(
-    ports: PrefetchPorts, head: HeadProbe, gen: int, toks: list[Token], i: int, t: Token, styles
+    ports: PrefetchPorts,
+    head: HeadProbe,
+    gen: int,
+    toks: list[Token],
+    i: int,
+    t: Token,
+    verdict: TokenVerdict,
+    boundaries: tuple[int, ...],
 ) -> tuple[int, HeadPrefetchItem] | None:
     """Is token `t` (at index `i`) worth a speculative head-render? None if not — either
     :func:`_head_priority` says no, it's already mined, or it's already warm in the panel cache."""
-    priority = _head_priority(styles[i].verdict)
+    priority = _head_priority(verdict)
     if priority is None:
         return None
     if ports.is_mined(t):
         return None
-    inflected = study_text.line_inflected(ports.tokenizer, toks, i, ports.study_rules)
+    inflected = study_text.inflected(ports.tokenizer, toks, i, boundaries)
     key = head.panel_key(t, inflected, mined=False)
     if head.panel_present(key):
         return None  # already warm (hovered earlier, or a prior speculative render)
@@ -544,24 +555,36 @@ def _head_prefetch_candidate(
 
 def _head_candidates_for_text(
     text: str,
+    ports: PrefetchPorts,
+    head: HeadProbe,
+    gen: int,
     seen: set[str],
-    tokenize: Callable[[str], list[Token]],
-    is_content: Callable[[Token], bool],
-    score: Callable[[list[Token]], object],
-    candidate_for: Callable[[list[Token], int, Token, object], tuple[int, HeadPrefetchItem] | None],
     candidate_limit: int,
     probe_limit: int,
 ) -> tuple[list[tuple[int, HeadPrefetchItem]], int]:
-    toks = tokenize(text)
-    styles = score(toks)
+    norm = cue_key(text)
+    cue = annotate(
+        AnnotationInputs(
+            norm,
+            ports.tokenizer,
+            ports.terms_exist,
+            head.scorer,
+            events=event_lines(norm, ports.cues.index),
+            study_rules=ports.study_rules,
+        )
+    )
+    assert cue.styles is not None
+    boundaries = study_text.lookup_boundaries(cue.lines) if ports.study_rules.enabled else ()
     candidates: list[tuple[int, HeadPrefetchItem]] = []
     probes = 0
-    for i, token in islice(enumerate(toks), probe_limit):
+    for i, token in islice(enumerate(cue.tokens), probe_limit):
         probes += 1
-        if not is_content(token) or token.lemma in seen:
+        if not ports.tokenizer.is_content(token) or token.lemma in seen:
             continue
         seen.add(token.lemma)
-        candidate = candidate_for(toks, i, token, styles)
+        candidate = _head_prefetch_candidate(
+            ports, head, gen, cue.tokens, i, token, cue.styles[i].verdict, boundaries
+        )
         if candidate is not None:
             candidates.append(candidate)
             if len(candidates) >= candidate_limit:
@@ -588,7 +611,11 @@ def _head_prefetch_items(
     queue_max = head.queue_max
     cue_limit = min(max(0, head.lookahead), queue_max)
     for text in upcoming_cue_texts(
-        ports.cues.index, cue_limit, text=ports.cues.text, preferred=ports.cues.nav_index
+        ports.cues.index,
+        cue_limit,
+        text=ports.cues.text,
+        preferred=ports.cues.nav_index,
+        frames=True,
     ):
         if should_cancel():
             return []
@@ -596,13 +623,10 @@ def _head_prefetch_items(
             continue
         found, probes = _head_candidates_for_text(
             text,
+            ports,
+            head,
+            gen,
             seen,
-            lambda text: study_text.tokenize_text(text, ports.tokenizer, ports.study_rules),
-            ports.tokenizer.is_content,
-            head.scorer.score_line,
-            lambda toks, i, token, styles: _head_prefetch_candidate(
-                ports, head, gen, toks, i, token, styles
-            ),
             queue_max - len(candidates),
             probe_budget,
         )
@@ -614,7 +638,7 @@ def _head_prefetch_items(
     return [(1, item) for _priority, item in candidates[:queue_max]]
 
 
-def upcoming_cue_texts(index, n: int, *, text: str, preferred: int) -> list[str]:
+def upcoming_cue_texts(index, n: int, *, text: str, preferred: int, frames=False) -> list[str]:
     """Text of the ``n`` cues after the one on screen, from the external sub index (empty when there's
     no index, the line isn't located, or we're at the tail). Located by the displayed text alone — the
     reliable signal per :meth:`CueIndex.locate` — so it stays off the mpv IPC path."""
@@ -623,7 +647,8 @@ def upcoming_cue_texts(index, n: int, *, text: str, preferred: int) -> list[str]
     current = index.locate(text=text, preferred=preferred)
     if current < 0:
         return []
-    return [index.cues[i].text for i in range(current + 1, min(len(index), current + 1 + n))]
+    upcoming = range(current + 1, min(len(index), current + 1 + n))
+    return [index.frame_text(i) if frames else index.cues[i].text for i in upcoming]
 
 
 # The tooltip's FIXED reference resolution. Tooltip geometry (width, viewport-height cap) is computed

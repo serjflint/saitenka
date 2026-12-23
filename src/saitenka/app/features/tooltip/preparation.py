@@ -60,6 +60,11 @@ class TooltipPreparationInputs:
     dictionary: DictionarySet | None
 
 
+def _current_revision(inputs: TooltipPreparationInputs, key: object) -> bool:
+    # A panel can be built after its preparation key was captured.
+    return getattr(key, "dictionary_revision", "") == getattr(inputs.dictionary, "revision", "")
+
+
 class PersistentHeadCache:
     """Own the tooltip's persistent head cache and mask-atlas handle."""
 
@@ -150,10 +155,7 @@ class PersistentHeadCache:
         cached = memory.get((self.signature(inputs), content_key(cast("Sequence[object]", key))))
         if cached is None:
             return None
-        try:
-            return cached.inflate()
-        except ValueError:
-            return None
+        return cached.inflate()
 
     def hydrate(self, inputs: TooltipPreparationInputs, key: object) -> bool:
         """Mirror one stored compressed head into the owner-thread memory tier."""
@@ -178,6 +180,8 @@ class PersistentHeadCache:
         key: object,
         cap: int,
     ) -> bool:
+        if not _current_revision(inputs, key):
+            return False
         loaded = self.peek(inputs, key)
         if loaded is None:
             return False
@@ -191,38 +195,35 @@ class PersistentHeadCache:
         self,
         inputs: TooltipPreparationInputs,
         panel: Panel,
-        token,
-        inflected,
+        key: Sequence[object],
         *,
-        mined: bool,
         cap: int,
     ) -> bool:
         cache = self._open(inputs)
         memory = self._memory
-        if cache is None or memory is None:
+        if cache is None or memory is None or not _current_revision(inputs, key):
             return False
         from saitenka.app.render_cache import content_key
 
         signature = self.signature(inputs)
-        panel_key = tooltip_panel.panel_key(inputs.panels, token, inflected, mined=mined)
-        content = content_key(panel_key)
+        content = content_key(key)
         cached = cache.peek_compressed(signature, content)
         if cached is None:
             return False
         view_h = min(panel.full_height, cap)
         if view_h <= 0 or cached.view_h != view_h or cached.overscan != view_h:
             return False
-        panel.windowed.install_first_view(cached.view_h, cached.overscan, cached.inflate().array)
+        loaded = cached.inflate()
+        if loaded is None:
+            return False
+        panel.windowed.install_first_view(loaded.view_h, loaded.overscan, loaded.array)
         memory.put((signature, content), cached)
         return True
 
     def fill_memory(
         self,
         inputs: TooltipPreparationInputs,
-        token,
-        inflected,
-        *,
-        mined: bool,
+        key: Sequence[object],
     ) -> None:
         cache = self._open(inputs)
         memory = self._memory
@@ -231,8 +232,7 @@ class PersistentHeadCache:
         from saitenka.app.render_cache import content_key
 
         signature = self.signature(inputs)
-        panel_key = tooltip_panel.panel_key(inputs.panels, token, inflected, mined=mined)
-        content = content_key(panel_key)
+        content = content_key(key)
         cached = cache.peek_compressed(signature, content)
         if cached is not None:
             memory.put((signature, content), cached)
@@ -241,25 +241,22 @@ class PersistentHeadCache:
         self,
         inputs: TooltipPreparationInputs,
         panel: Panel,
-        token,
-        inflected,
+        key: Sequence[object],
         *,
-        mined: bool,
         cap: int,
         protected: bool = False,
     ) -> None:
         cache = self._open(inputs)
-        if cache is None:
+        if cache is None or not _current_revision(inputs, key):
             panel.precompose_head(cap)
             return
         from saitenka.app.render_cache import content_key
 
-        panel_key = tooltip_panel.panel_key(inputs.panels, token, inflected, mined=mined)
         panel.precompose_head(
             cap,
             cache=cache,
             config_sig=self.signature(inputs),
-            content_key=content_key(panel_key),
+            content_key=content_key(key),
             min_height=self.min_height,
             protected=protected,
         )
@@ -395,18 +392,16 @@ class TooltipPreparationController:
         self,
         inputs: TooltipPreparationInputs,
         panel: Panel,
-        token,
-        inflected,
+        key: Sequence[object],
         *,
-        mined: bool,
         cap: int,
         should_cancel: Callable[[], bool],
     ) -> None:
-        if self.cache.worker_seed_head(inputs, panel, token, inflected, mined=mined, cap=cap):
+        if self.cache.worker_seed_head(inputs, panel, key, cap=cap):
             return
-        self.cache.precompose_head(inputs, panel, token, inflected, mined=mined, cap=cap)
+        self.cache.precompose_head(inputs, panel, key, cap=cap)
         if not should_cancel():
-            self.cache.fill_memory(inputs, token, inflected, mined=mined)
+            self.cache.fill_memory(inputs, key)
 
     def prepare_engaged(
         self,
@@ -422,22 +417,22 @@ class TooltipPreparationController:
         )
         if should_cancel():
             return
+        key = tooltip_panel.PanelKey(*request.key)
         panel = tooltip_panel.panel_for(
             panels,
             request.token,
             request.inflected,
             min_h=request.cap,
             mined=request.mined,
-            extra_terms=request.phrase,
+            extra_terms=key.phrase_terms,
+            group_mined=key.group_mined,
         )
         if should_cancel():
             return
         self.prepare_hover(
             inputs,
             panel,
-            request.token,
-            request.inflected,
-            mined=request.mined,
+            key,
             cap=request.cap,
             should_cancel=should_cancel,
         )
@@ -458,33 +453,33 @@ class _PreparationBackend:
         if should_cancel():
             return False
         if isinstance(item, prefetch.HeadPrefetchItem) or item.full:
+            key = tooltip_panel.panel_key(
+                context.panels, item.token, item.inflected, mined=item.mined
+            )
             panel = tooltip_panel.panel_for(
                 context.panels,
                 item.token,
                 item.inflected,
                 min_h=context.panels.cap,
                 mined=item.mined,
+                group_mined=key.group_mined,
             )
             if should_cancel():
                 return False
             if not self._cache.worker_seed_head(
                 context,
                 panel,
-                item.token,
-                item.inflected,
-                mined=item.mined,
+                key,
                 cap=context.panels.cap,
             ):
                 self._cache.precompose_head(
                     context,
                     panel,
-                    item.token,
-                    item.inflected,
-                    mined=item.mined,
+                    key,
                     cap=context.panels.cap,
                 )
                 if not should_cancel():
-                    self._cache.fill_memory(context, item.token, item.inflected, mined=item.mined)
+                    self._cache.fill_memory(context, key)
             return not should_cancel()
         if context.dictionary is not None and not should_cancel():
             context.dictionary.entry_for(item.token, item.inflected)

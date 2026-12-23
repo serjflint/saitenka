@@ -287,6 +287,7 @@ enabled = false
 
 # ── [dictdb] Per-connection SQLite tuning for the consolidated dictionary DB (advanced) ──────────
 # [dictdb]
+# The page cache and mmap window apply to each thread's read connection for terms and metadata.
 # mmap_size = 268435456      # 256 MiB mmap window per read connection
 # cache_size_kib = 32768     # 32 MiB page cache per read connection
 # entry_cache_max = 256      # LRU cap on decoded dictionary entries, per dictionary

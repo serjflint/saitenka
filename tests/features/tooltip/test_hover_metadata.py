@@ -22,9 +22,10 @@ from saitenka.app.session.factory import (
 from saitenka.app.subtitle_raster import PillowRasterProvider
 from saitenka.app.subtitle_render import SubtitleRenderer
 from saitenka.runtime import EffectFinished, EffectId, EffectOutcome, Owner
+from saitenka.runtime.effects import EffectError
 
 
-def _hover_reader(make_session, submitted, *, dictionary=None):
+def _hover_reader(make_session, submitted, *, dictionary=None, engaged=None):
     ipc = FakeIPC()
     ipc.props["osd-dimensions"] = {"w": 1280, "h": 720}
     reader = make_session(
@@ -33,7 +34,9 @@ def _hover_reader(make_session, submitted, *, dictionary=None):
         infrastructure=SessionInfrastructure(
             renderer=SubtitleRenderer(PillowRasterProvider()),
             tooltip_jobs=lambda jobs: replace(
-                jobs, metadata=lambda **kwargs: submitted.append(kwargs) or True
+                jobs,
+                metadata=lambda **kwargs: submitted.append(kwargs) or True,
+                engaged=jobs.engaged if engaged is None else engaged,
             ),
         ),
     )
@@ -209,4 +212,94 @@ def test_interactive_hover_submits_metadata_without_probing_dictionary(make_sess
     Driver(reader).move_to_word(0)
 
     assert len(submitted) == 1
+    assert reader.graph.tooltip.surface_state().view.state is None
+
+
+@pytest.mark.parametrize(
+    ("outcome", "valid_result"),
+    [
+        (EffectOutcome.SUCCEEDED, True),
+        (EffectOutcome.REJECTED, False),
+        (EffectOutcome.FAILED, False),
+        (EffectOutcome.CANCELLED, False),
+        (EffectOutcome.SUCCEEDED, False),
+    ],
+)
+def test_same_word_movement_retries_only_failed_metadata(make_session, outcome, valid_result):
+    submitted = []
+    reader = _hover_reader(make_session, submitted)
+    ui = Driver(reader).move(2, 2).move_to_word(0)
+    first = submitted[0]
+    result = HoverMetadata(first["request"].key, ("猫",), (0, 1), mined=False, group_mined=())
+
+    first["on_finished"](
+        EffectFinished(
+            EffectId(1),
+            Owner.INTERACTION,
+            first["identity"],
+            outcome,
+            result=result if valid_result else None,
+            error=EffectError.INTERNAL if outcome is EffectOutcome.FAILED else None,
+        )
+    )
+    x, y = ui.word_center(0)
+    ui.move(x, y)
+    assert len(submitted) == 1
+
+    ui.move(x + 1, y).move(x + 2, y)
+    assert len(submitted) == (1 if valid_result else 2)
+    if not valid_result:
+        retry = submitted[1]
+        retry["on_finished"](
+            EffectFinished(
+                EffectId(2),
+                Owner.INTERACTION,
+                retry["identity"],
+                EffectOutcome.SUCCEEDED,
+                result=replace(result, key=retry["request"].key),
+            )
+        )
+    assert reader.graph.tooltip.observation().metadata.terms == ("猫",)
+
+
+def test_replacement_during_composition_repeats_hover_lookup(make_session, tmp_path):
+    path = tmp_path / "dict.zip"
+
+    def load(gloss):
+        return dicthelp.load_set([dicthelp.term_zip(path, "D", [["猫", "ねこ", [gloss]]])])
+
+    dictionary = load("old")
+    metadata, composition = [], []
+    reader = _hover_reader(
+        make_session,
+        metadata,
+        dictionary=dictionary,
+        engaged=lambda **kwargs: composition.append(kwargs) or True,
+    )
+    Driver(reader).move(2, 2).move_to_word(0)
+    lookup = metadata[0]
+    lookup["on_finished"](
+        EffectFinished(
+            EffectId(1),
+            Owner.INTERACTION,
+            lookup["identity"],
+            EffectOutcome.SUCCEEDED,
+            result=hover_metadata.run_metadata(lookup["request"], threading.Event()),
+        )
+    )
+    compose = composition[0]
+    result = reader.graph.tooltip.run_engaged(compose["request"])
+    load("new")
+
+    compose["on_finished"](
+        EffectFinished(
+            EffectId(2),
+            Owner.INTERACTION,
+            compose["identity"],
+            EffectOutcome.SUCCEEDED,
+            result=result,
+        )
+    )
+
+    assert metadata[-1]["request"].key.dictionary_revision == dictionary.revision
     assert reader.graph.tooltip.surface_state().view.state is None

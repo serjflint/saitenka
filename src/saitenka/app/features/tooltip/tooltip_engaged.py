@@ -43,6 +43,7 @@ class NavigateRequest:
     query: str
     origin: int
     scale: TipScale | None = None
+    dictionary_revision: str = ""
 
 
 @dataclass(frozen=True, slots=True)

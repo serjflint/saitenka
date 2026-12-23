@@ -822,13 +822,12 @@ def test_worker_seed_head_hydrates_tier2_from_disk_no_raster(tmp_path, monkeypat
     r, cache = _tall_reader(tmp_path, monkeypatch)
     _i, tok, inflected, mined = _first_content(r)
     cap = r.graph.tooltip.scale().cap
+    key = r.graph.tooltip.panel_key(tok, inflected, mined=mined)
     st = r.graph.tooltip.panel_for(tok, inflected, min_h=cap, mined=mined)
     r.graph.tooltip_preparation.cache.precompose_head(
         r.graph.tooltip.preparation_inputs,
         st,
-        tok,
-        inflected,
-        mined=mined,
+        key,
         cap=cap,
         protected=True,
     )
@@ -842,9 +841,7 @@ def test_worker_seed_head_hydrates_tier2_from_disk_no_raster(tmp_path, monkeypat
     assert r.graph.tooltip_preparation.cache.worker_seed_head(
         r.graph.tooltip.preparation_inputs,
         fresh,
-        tok,
-        inflected,
-        mined=mined,
+        key,
         cap=cap,
     )
     assert fresh.windowed.first_view is not None  # seeded from disk on the worker
@@ -884,9 +881,7 @@ def test_worker_seed_head_rejects_incompatible_disk_geometry(tmp_path, monkeypat
     assert not r.graph.tooltip_preparation.cache.worker_seed_head(
         r.graph.tooltip.preparation_inputs,
         panel,
-        tok,
-        inflected,
-        mined=mined,
+        key,
         cap=cap,
     )
     assert panel.windowed.first_view is None
@@ -1030,6 +1025,7 @@ def test_engaged_result_discarded_when_word_changed(tmp_path, monkeypatch):
         r.graph.tooltip.hover_inputs,
         r.graph.tooltip.show_actions,
         tooltip_engaged.HoverReady(("old",), nested=False, tail="", job_id=None),
+        lookup=r.graph.tooltip.word_lookup,
     )
     assert r.graph.tooltip.surface_state().view.state is None  # nothing shown
 
@@ -1051,6 +1047,7 @@ def test_engaged_result_cannot_drive_a_new_hover_job(tmp_path, monkeypatch):
         r.graph.tooltip.hover_inputs,
         r.graph.tooltip.show_actions,
         tooltip_engaged.HoverReady(("old",), nested=False, tail="", job_id=old_job),
+        lookup=r.graph.tooltip.word_lookup,
     )
 
     assert r.graph.tooltip.surface_state().view.state is None
@@ -1253,6 +1250,7 @@ def test_engaged_nested_dropped_when_cursor_left(tmp_path, monkeypatch):
         r.graph.tooltip.hover_inputs,
         r.graph.tooltip.show_actions,
         tooltip_engaged.HoverReady(("k",), nested=True, tail="本", job_id=None),
+        lookup=r.graph.tooltip.word_lookup,
     )
     assert r.graph.tooltip.surface_state().nest.state is None
 
@@ -1293,7 +1291,8 @@ def test_clicked_nav_no_worker_navigates_synchronously(tmp_path, monkeypatch):
     )  # synchronous swap pushed the previous view
 
 
-def test_engaged_nav_composes_then_swaps_from_warm_bands(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reimport", [False, True])
+def test_engaged_nav_composes_then_swaps_from_warm_bands(tmp_path, monkeypatch, reimport):
     from saitenka.app.features.tooltip import tooltip
 
     r, _cache_obj = _tall_reader(tmp_path, monkeypatch)
@@ -1303,6 +1302,11 @@ def test_engaged_nav_composes_then_swaps_from_warm_bands(tmp_path, monkeypatch):
     tooltip.navigate_tip(
         r.graph.tooltip.tip_ports, r.graph.tooltip.panel_ports, tok.surface
     )  # defer
+    if reimport:
+        monkeypatch.setattr(_TallDS, "revision", "replacement", raising=False)
+        submitter.finish()
+        assert r.graph.tooltip.surface_state().view.state is old
+        assert submitter.calls[0]["request"].request.dictionary_revision == "replacement"
     submitter.finish()
     assert (
         r.graph.tooltip.surface_state().view.state is not None
@@ -1474,3 +1478,112 @@ def test_clear_refuses_a_panel_whose_build_started_in_the_previous_generation():
     assert returned == ["old-profile"]
     assert cache.get("same-token") is None
     assert cache.get_or_build("same-token", lambda: "new-profile") == "new-profile"
+
+
+@pytest.mark.parametrize("phrase_first", [False, True])
+def test_engaged_preparation_keeps_bare_and_phrase_heads_distinct(
+    tmp_path, monkeypatch, phrase_first
+):
+    def entry_for(_dictionary, tok, inflected=None, *, extra_terms=()):  # noqa: ARG001 -- dictionary protocol
+        title = extra_terms[0] if extra_terms else tok.surface
+        return Entry(
+            headword=[title], reading=tok.reading, defs=[Definition("辞典", [title * 800])]
+        )
+
+    monkeypatch.setattr(_TallDS, "entry_for", entry_for)
+    r, cache = _tall_reader(tmp_path, monkeypatch)
+    _i, tok, inflected, mined = _first_content(r)
+    cap = r.graph.tooltip.scale().cap
+    panels = r.graph.tooltip.panel_ports
+    phrases = [("本命馬",), ()] if phrase_first else [(), ("本命馬",)]
+    for phrase in phrases:
+        key = tooltip_panel.panel_key(panels, tok, inflected, mined=mined, phrase=phrase)
+        r.graph.tooltip_preparation.prepare_engaged(
+            tooltip_engaged.HoverRequest(tok, inflected, mined, key, cap, phrase, panels=panels),
+            lambda: False,
+        )
+        stored = r.graph.tooltip_preparation.cache.peek(r.graph.tooltip.preparation_inputs, key)
+        reference = tooltip_panel.panel_for(
+            replace(panels, cache=type(panels.cache)(4, threading.Lock())),
+            tok,
+            inflected,
+            min_h=cap,
+            mined=mined,
+            extra_terms=phrase,
+        )
+        assert stored is not None
+        assert np.array_equal(stored.array, reference.viewport(0, stored.view_h, stored.overscan))
+    assert cache.stats()[0] == 2
+
+
+@pytest.mark.parametrize("bad_payload", [b"invalid zlib", b"x\x9cc\x00\x00\x00\x01\x00\x01"])
+def test_corrupt_persistent_head_falls_back_and_can_be_repaired(tmp_path, monkeypatch, bad_payload):
+    import sqlite3
+
+    r, cache = _tall_reader(tmp_path, monkeypatch)
+    _i, tok, inflected, mined = _first_content(r)
+    cap = r.graph.tooltip.scale().cap
+    key = r.graph.tooltip.panel_key(tok, inflected, mined=mined)
+    inputs = r.graph.tooltip.preparation_inputs
+    preparation = r.graph.tooltip_preparation.cache
+    panel = r.graph.tooltip.panel_for(tok, inflected, min_h=cap, mined=mined)
+    preparation.precompose_head(inputs, panel, key, cap=cap)
+    with sqlite3.connect(cache.path) as conn:
+        conn.execute("UPDATE heads SET blob = ?", (bad_payload,))
+    assert preparation.hydrate(inputs, key)
+    assert preparation.peek(inputs, key) is None
+    r.graph.tooltip.surface_state().panel_cache.clear()
+    fresh = r.graph.tooltip.panel_for(tok, inflected, min_h=cap, mined=mined)
+
+    assert not preparation.worker_seed_head(inputs, fresh, key, cap=cap)
+
+    preparation.precompose_head(inputs, fresh, key, cap=cap)
+    assert preparation.hydrate(inputs, key)
+    loaded = preparation.peek(inputs, key)
+    assert loaded is not None
+    assert np.array_equal(loaded.array, fresh.viewport(0, loaded.view_h, loaded.overscan))
+
+
+@pytest.mark.parametrize("operation", ["owner-seed", "worker-seed", "write"])
+def test_replacement_during_preparation_retires_old_key(tmp_path, make_session, operation):
+    import dicthelp
+    from saitenka_tokenize.japanese import Token
+    from util import FakeIPC
+
+    from saitenka.app.config import TooltipOptions
+
+    path = tmp_path / "d.zip"
+
+    def load(gloss):
+        return dicthelp.load_set([dicthelp.term_zip(path, "D", [["猫", "ねこ", [gloss] * 60]])])
+
+    ds = load("old")
+    session = make_session(
+        FakeIPC(),
+        services=SessionServices(dictionaries=ds),
+        options=ReaderOptions(tooltip=TooltipOptions(render_cache=True)),
+    )
+    graph = session.graph
+    graph.screen.osd = (1920, 1080)
+    tip = graph.tooltip
+    tok = Token("猫", "猫", "ねこ", "名詞", 0, 1)
+    key = tip.panel_key(tok, "猫")
+    prep = graph.tooltip_preparation.cache
+    prep.install_build_cache(_cache(tmp_path))
+    prep.set_min_height(0)
+    inputs = tip.preparation_inputs
+    cap = tip.scale().cap
+    if operation != "write":
+        old = tip.panel_for(tok, "猫", min_h=cap, mined=False)
+        prep.precompose_head(inputs, old, key, cap=cap)
+        assert prep.hydrate(inputs, key)
+    load("new")
+    fresh = tip.panel_for(tok, "猫", min_h=cap, mined=False)
+
+    if operation == "owner-seed":
+        assert not prep.seed_precomposed(inputs, fresh, key, cap)
+    elif operation == "worker-seed":
+        assert not prep.worker_seed_head(inputs, fresh, key, cap=cap)
+    else:
+        prep.precompose_head(inputs, fresh, key, cap=cap)
+        assert not prep.hydrate(inputs, key)

@@ -177,6 +177,41 @@ def test_dependency_replacement_readmits_the_unchanged_cue(monkeypatch):
     assert len(scheduled) == 2
 
 
+@pytest.mark.parametrize("co_timed", [True, False])
+def test_head_lookahead_respects_compounds_and_event_scoring(monkeypatch, co_timed):
+    from saitenka_subtitles import Cue
+    from saitenka_wordstate import Scorer
+
+    from saitenka.app.scoring import Coloring
+
+    scorer = Coloring(Scorer(known=KnownWords.from_set([]), min_sentence_words=1))
+    reader = _reader(monkeypatch, lookahead=1, head_lookahead=1, scorer=scorer)
+    future = (
+        [Cue(2, 3, "応急処置"), Cue(2, 3, "読んだ")]
+        if co_timed
+        else [Cue(2, 3, "応急処置\\N読んだ")]
+    )
+    reader.graph.track_commands.navigation.current.sub_index = CueIndex([Cue(0, 1, "今"), *future])
+    monkeypatch.setattr(
+        reader.graph.profile.profile.dict_set,
+        "terms_exist",
+        lambda forms: {"応急処置"}.intersection(forms),
+        raising=False,
+    )
+    reader.graph.cue.set_subtitle("今")
+
+    jobs = _submitted_items(reader, monkeypatch)
+
+    assert {
+        (item.token.lemma, item.inflected)
+        for item in jobs
+        if isinstance(item, prefetch.HeadPrefetchItem)
+    } == ({("応急処置", "応急処置"), ("読む", "読んだ")} if co_timed else set())
+    assert {"応急", "処置"} <= {
+        item.token.lemma for item in jobs if isinstance(item, prefetch.PrefetchItem)
+    }
+
+
 def test_lookahead_items_are_warm_only_even_while_engaged(monkeypatch):
     # Paused ⇒ the CURRENT line renders full; a future line is never engaged → always warm/unmined.
     r = _reader(monkeypatch, lookahead=1, props={"pause": True})

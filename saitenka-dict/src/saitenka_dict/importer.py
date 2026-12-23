@@ -50,9 +50,33 @@ class ImportRequest:
     media: bool = True
     #: Whether to store each entry's Yomitan ``seq`` — only useful to a consumer showing related terms.
     persist_seq: bool = True
+    #: Let a consumer decide whether a glossary produces a usable definition.
+    can_display: Callable[[object, Callable[[str], bytes]], bool] | None = None
 
 
 _SVG_SUFFIX = ".svg"
+
+
+def _has_gloss(value: object, image_bytes: Callable[[str], bytes]) -> bool:
+    # Lists nest inside structured content, never as glossary items.
+    items = value if isinstance(value, list) else [value]
+    return any(_has_content(item, image_bytes) for item in items if isinstance(item, (str, dict)))
+
+
+def _has_content(value: object, image_bytes: Callable[[str], bytes]) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, list):
+        return any(_has_content(item, image_bytes) for item in value)
+    if not isinstance(value, dict):
+        return False
+    if value.get("type") == "image" or value.get("tag") == "img":
+        path = value.get("path")
+        return isinstance(path, str) and bool(path.strip()) and bool(image_bytes(path))
+    if value.get("type") == "text":
+        text = value.get("text")
+        return isinstance(text, str) and bool(text.strip())
+    return _has_content(value.get("content"), image_bytes)
 
 
 def _images(
@@ -168,10 +192,12 @@ class DictionaryDatabase:
             try:
                 connection.execute("PRAGMA synchronous=NORMAL")
                 with connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    previous = self._term_capabilities(connection, info.title, request)
                     self._remove(connection, info.title)
                     cursor = connection.execute(
-                        "INSERT INTO dictionaries(title, kind, import_order, source_name, revision, "
-                        "imported_at, schema_version) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO dictionaries(id, title, kind, import_order, source_name, revision, "
+                        "imported_at, schema_version) VALUES((SELECT v FROM meta WHERE k='next_dict_id'), ?, ?, ?, ?, ?, ?, ?)",
                         (
                             info.title,
                             next(kind for kind in PRIMARY_ORDER if kind in roles),
@@ -184,6 +210,12 @@ class DictionaryDatabase:
                     )
                     dictionary_id = int(cursor.lastrowid or 0)
                     self._load(source, connection, dictionary_id, request)
+                    if previous and previous - self._term_capabilities(
+                        connection, info.title, request
+                    ):
+                        raise DictionaryArchiveError(
+                            f"{info.title}: replacement has no usable terms"
+                        )
                 if roles & {"freq", "pitch"}:
                     # term_meta's planner statistics decide whether the pitch/frequency lookups seek
                     # or scan, and a fresh import moves the row count by millions.
@@ -192,6 +224,16 @@ class DictionaryDatabase:
             finally:
                 connection.close()
         return info
+
+    @staticmethod
+    def occurrence_titles(connection: sqlite3.Connection) -> frozenset[str]:
+        """Only occurrence-based frequency ranks are local to their own corpus."""
+        return frozenset(
+            row[0]
+            for row in connection.execute(
+                "SELECT title FROM dictionaries JOIN meta ON k='freqmode:' || id WHERE v='occurrence'"
+            )
+        )
 
     def list_dictionaries(self) -> tuple[DictionaryInfo, ...]:
         self.initialize()
@@ -249,6 +291,7 @@ class DictionaryDatabase:
         connection = sqlite3.connect(self.path)
         try:
             with connection:
+                connection.execute("BEGIN IMMEDIATE")
                 exists = connection.execute(
                     "SELECT 1 FROM dictionaries WHERE title=?", (title,)
                 ).fetchone()
@@ -258,11 +301,47 @@ class DictionaryDatabase:
             connection.close()
 
     @staticmethod
+    def _term_capabilities(
+        connection: sqlite3.Connection, title: str, request: ImportRequest
+    ) -> set[Capability]:
+        # A word list can support attestation without supplying any definitions.
+        def image_bytes(path: str) -> bytes:
+            row = connection.execute(
+                "SELECT png FROM media WHERE dict_id=(SELECT id FROM dictionaries WHERE title=?) AND path=?",
+                (title, path),
+            ).fetchone()
+            return bytes(row[0]) if row else b""
+
+        rows = connection.execute(
+            "SELECT glossary FROM entries WHERE dict_id=(SELECT id FROM dictionaries WHERE title=?)",
+            (title,),
+        )
+        result: set[Capability] = set()
+        can_display = request.can_display or _has_gloss
+        for (glossary,) in rows:
+            result.add(Capability.ATTESTATION)
+            if can_display(json.loads(glossary), image_bytes):
+                result.add(Capability.TERM_LOOKUP)
+                break
+        return result
+
+    @staticmethod
     def _remove(connection: sqlite3.Connection, title: str) -> None:
+        # Imports and removals share this transaction boundary, including first imports.
+        connection.execute(
+            "INSERT OR REPLACE INTO meta VALUES('dictionary_revision', hex(randomblob(16)))"
+        )
+        # A retained reader caches decoded rows and tags by dictionary ID. Never recycle it.
+        connection.execute(
+            "INSERT OR REPLACE INTO meta VALUES('next_dict_id', "
+            "max((SELECT coalesce(max(id), 0)+1 FROM dictionaries), "
+            "coalesce((SELECT CAST(v AS INTEGER) FROM meta WHERE k='next_dict_id'), 1)))"
+        )
         row = connection.execute("SELECT id FROM dictionaries WHERE title=?", (title,)).fetchone()
         if row is None:
             return
         dictionary_id = row[0]
+        connection.execute("DELETE FROM meta WHERE k=?", (f"freqmode:{dictionary_id}",))
         connection.execute("DELETE FROM entries WHERE dict_id=?", (dictionary_id,))
         connection.execute("DELETE FROM keys WHERE dict_id=?", (dictionary_id,))
         connection.execute("DELETE FROM kanji WHERE dict_id=?", (dictionary_id,))
@@ -389,7 +468,14 @@ class DictionaryDatabase:
         keys: list[tuple[int, str, int]] = []
         skipped = 0
         for entry in records:
-            if not isinstance(entry, list) or len(entry) < 6 or not isinstance(entry[0], str):
+            if (
+                not isinstance(entry, list)
+                or len(entry) < 6
+                or not isinstance(entry[0], str)
+                or not entry[0].strip()
+                or (entry[1] is not None and not isinstance(entry[1], str))
+                or not isinstance(entry[5], (list, str))
+            ):
                 skipped += 1
                 continue
             record_id += 1

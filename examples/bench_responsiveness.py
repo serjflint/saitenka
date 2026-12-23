@@ -732,9 +732,7 @@ def run_render_cache(
         reader.graph.tooltip_preparation.cache.precompose_head(
             reader.graph.tooltip.preparation_inputs,
             st,
-            tok,
-            inflected,
-            mined=False,
+            reader.graph.tooltip.panel_key(tok, inflected, mined=False),
             cap=cap,
         )
 
