@@ -9,11 +9,11 @@ work can lose track of the original cue, word or deck.
 
 | Transition | Decision owner | Limit |
 | --- | --- | --- |
-| [Launch or attach](#composition-and-extension-seams) | Each command resolves options before session assembly. | Dictionary connection settings can diverge from the selected file. |
+| [Launch or attach](#composition-and-extension-seams) | Each command resolves options before session assembly. | Some overlay and mining options still differ between launch paths. |
 | [Reconnect or switch profile](#publication-and-retirement) | The gateway admits a replacement connection. `ProfileController.switch_to` commits the active profile after preflight. Feature owners validate delayed results. | Connection order alone cannot validate a cue or a mining target. |
-| [Replace dictionaries](#dictionary-identity) | The importer writes records. Readers and tooltip preparation cache different representations. | A fresh reader can still display pixels from a previous import. |
+| [Replace dictionaries](#dictionary-identity) | The importer writes records. Readers and tooltip preparation cache different representations. | Frequency coloring can outlive the ranks used by a new lookup. |
 | [Scroll a tooltip](#interactive-composition) | Workers warm bands. The owner selects the visible frame. | Cold regions can temporarily show background. |
-| [Mine a word](#mining-commit-boundaries) | Anki accepts each add. The mining controller applies journaled actions, including the scene link. | These outcomes can diverge after failure or close. |
+| [Mine a word](#mining-commit-boundaries) | Anki accepts each add. The mining worker records the scene before publishing session effects. | These outcomes can diverge after failure or close. |
 
 ## Module map
 
@@ -219,19 +219,17 @@ protocol-shaped class from being mistaken for production swappability.
 | Panel raster | `render_panel` / `WindowedPanel` | Live Pillow paths for one-shot and incremental viewport rendering; no unused native-backend facade. |
 | Subtitle geometry | `GeometryBackend` | Experimental: external authored ASS can use native-visible libass geometry; geometry degradation removes only interaction boxes while mpv retains pixel ownership. |
 
-Both commands call `load_config(config)`. The profile dependency loader and live dictionary
-scoper call `DictionaryDb.open()` without passing the selected database options. This resolves
-`[dictdb]` again from ambient configuration. The app applies SQLite tuning to its own read
-connections. The package term reader opens separate connections and receives the decoded
-entry limit. Check effective settings at each reader when changing configuration policy.
+Run and attach load the selected configuration before assembly. The dependency builder and
+live dictionary scoper pass the resolved database options to `DictionaryDb.open`. The package
+term reader uses the app's connection provider and applies the configured decoded-entry limit.
 
 ## Publication and retirement
 
-`MpvGateway` buffers candidate events while a reconnect worker registers observers and reads
-their current values. It publishes replacement, replay observations, a synthetic file load,
-buffered events and readiness in that order. Any unsuccessful replay read aborts the attempt,
-including an unavailable optional property. The gateway retries within its budget or requests
-shutdown. A connected socket alone cannot restore the reader.
+During reconnect, `MpvGateway` registers observers and reads a snapshot per property. Each
+reply supersedes earlier buffered changes for that property. After the snapshots and a synthetic
+file load, the gateway delivers the remaining events before announcing readiness. Recognized
+absence of an optional property clears its value. Registration failure, a failed required read
+or a transport error aborts the attempt.
 
 A connection epoch protects transport work. Worker completions also need feature-specific
 validation. Annotation separates reusable work from the current cue waiter. Profile dependency
@@ -408,21 +406,15 @@ steps:
 
 ## Dictionary identity
 
-The imported database supplies lookup facts. Decoded records and rendered first viewports
-are disposable. Replacing a dictionary under the same title exposes two independent gaps.
+A same-title reimport assigns a fresh dictionary ID and advances the database revision in
+the import transaction. The ID separates decoded records. The revision distinguishes panel
+keys even before a SQLite checkpoint changes the database file. Tooltip preparation checks
+the key against the current revision before seeding or storing a prepared head.
 
-- `SqliteDictionaryStore` caches decoded terms by dictionary and record IDs. A replacement can
-  reuse both. A retained reader can then return the old word for a new lookup, including in
-  the card data.
-- `PersistentHeadCache` uses panel keys and a configuration signature. The dictionary stamp
-  uses titles and the main database file's size and modification time. A committed update
-  in SQLite's write-ahead log can leave that stamp unchanged. For the same term and geometry,
-  even a fresh reader can pair new card data with old tooltip pixels.
-  With the same dictionary object, width and cap, the cache reuses its signature without
-  checking the file again, even after a checkpoint changes the stamp.
-
-`CompressedView.inflate` decompresses and reshapes the bytes. Both operations can raise.
-Even a successful decode cannot establish which import produced the pixels.
+The next lookup can see new ranks while the active scorer still uses the frequency table
+built at profile load. Each dictionary ID has its own decoded-entry limit. An open store can
+retain entries for superseded IDs. [#611](https://github.com/serjflint/saitenka/issues/611)
+tracks both limits.
 
 ## Current production data flow (hover → lookup → render → mine)
 
@@ -537,16 +529,15 @@ Entry  (one hovered term's whole tooltip content)
 
 ### Stage 1 — speculative preparation (before the hover) · `app/features/tooltip/preparation.py`
 
-`TooltipPreparationController` owns the speculative queue, its generation, persistent head cache,
-compressed memory tier, and mask-atlas activation. `SessionController` admits one immutable
-`TooltipPreparationInputs` value from the current cue and applies identity-qualified completions on
-the owner thread; workers never read live session state. The worker count is automatic or pinned by
-`prefetch_workers`. A generation change invalidates stale jobs when the line, profile, seek position,
-or episode changes. Interactive requests are checked before speculative work:
+`TooltipPreparationController` owns speculative scheduling, the persistent and in-memory
+head caches, and mask-atlas activation. Workers prepare captured inputs. The owner thread
+checks completions before display. Starting speculation or changing its priority on mouse
+entry or pause preserves an in-flight hover. Replacing the cue or dependencies retires it.
 
 - **Warm** — while playing without engagement, candidates can warm decoded records. Engaged
-  current-line candidates request heads. A consumed record saves decoding but can still require
-  SQL queries. Lookahead depends on an external index.
+  current-line workers resolve phrase terms for the first eligible occurrence per lemma and use
+  them for both the panel key and its head. A later occurrence in a different context can miss.
+  A warmed record can still require SQL queries. Lookahead depends on an external index.
 
 - **Head render** (`HeadPrefetchItem`) — for a *selective* subset of the next `head_prefetch_lookahead`
   cues' words (default `1`), speculatively render the same viewport-capped head a hover would, straight
@@ -648,11 +639,11 @@ Preflight, screenshot waiting and commit run on the mining worker. Retirement ca
 progression. Once an add begins, cancellation cannot retract it. A lost reply can leave success
 unknown. Bulk adds commit per note, so a later failure can leave earlier notes in Anki.
 
-After Anki acknowledges an add, the worker journals the result. With a note ID and video,
-`MiningController` attempts to save the scene link when it applies the journal. Cancellation
-drains queued actions and detaches the journal. An add completed after that drain or a failed
-store write can leave a note without a link. Scratch leases outlive cancelled workers and
-unsettled screenshot commands. A disconnected player leaves uncertain files quarantined.
+After Anki confirms an add with a note ID, the worker attempts to record the captured scene
+when a video is available, even if the session has closed. It then publishes the session
+effects. A failed link write can leave a confirmed note without a local scene. Scratch leases
+outlive cancelled workers and unsettled screenshot commands. A disconnected player leaves
+uncertain files quarantined.
 
 ### Track preparation
 
