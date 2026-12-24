@@ -12,13 +12,45 @@
     "src/saitenka/runtime/jobs.py",
     "src/saitenka/runtime/loop.py",
     "src/saitenka/app/session/playback_observation.py",
-    "src/saitenka/app/features/tooltip/prefetch.py"
+    "src/saitenka/app/features/tooltip/prefetch.py",
+    "src/saitenka/app/features/profiles/dependencies.py",
+    "tools/affected.py",
+    "saitenka-dict/src/saitenka_dict/sqlite_store.py",
+    "src/saitenka/app/render_cache.py",
+    "src/saitenka/app/session/mpv_gateway.py",
+    "saitenka-dict/src/saitenka_dict/importer.py",
+    "src/saitenka/app/setup_wizard.py",
+    "src/saitenka/app/doctor.py",
+    ".github/workflows/release.yml",
+    "src/saitenka/app/lifecycle.py",
+    "src/saitenka/app/cli.py",
+    "src/saitenka/app/init_wizard.py",
+    "src/saitenka/app/profiles.py",
+    "src/saitenka/app/features/mining/miner.py",
+    "tools/library_layer_independence.py",
+    "src/saitenka/app/features/profiles/profile_integration.py",
+    "src/saitenka/app/subtitle_modes.py",
+    "src/saitenka/app/interaction/mouse_capture.py",
+    "src/saitenka/app/media.py",
+    "src/saitenka/app/features/mining/merge_encounter.py",
+    "src/saitenka/app/session/sidebar_coordination.py",
+    "src/saitenka/runtime/playback.py",
+    "src/saitenka/app/features/analysis/analysis_controller.py",
+    "src/saitenka/app/features/annotation/annotation_controller.py",
+    "src/saitenka/app/features/mining/mined_set.py",
+    "src/saitenka/app/session_stats.py",
+    "tests/test_render_cache.py",
+    "src/saitenka/app/features/tooltip/preparation.py",
+    "tools/verify_release.py",
+    "docs/usage/features.md",
+    "saitenka-wordstate/src/saitenka_wordstate/known.py",
+    "src/saitenka/app/features/profiles/profile_session.py"
   ],
   "claims": [
     {
       "id": "L1",
       "module": "src/saitenka/runtime/loop.py",
-      "claim": "SessionLoop hands accepted payloads to the application in mailbox sequence",
+      "claim": "Two ordinary property observations reach the application in mailbox order",
       "class": 1,
       "status": "tested",
       "evidence": "tests/session/test_session_runner.py::test_the_loop_hands_each_payload_over_in_mailbox_sequence",
@@ -27,43 +59,43 @@
     {
       "id": "B1",
       "module": "src/saitenka/render/banded.py",
-      "claim": "_render_band touches no shared state; the caller stores the result under the lock",
+      "claim": "The observed warm_viewport body raster runs outside the panel lock",
       "class": 1,
-      "status": "gated",
-      "evidence": "sgconfig/rules/no-raster-under-panel-lock.yml (poe invariants, in all) + tests/features/tooltip/test_windowed_prefetch.py::test_the_panel_lock_is_not_held_across_a_raster",
+      "status": "tested",
+      "evidence": "tests/features/tooltip/test_windowed_prefetch.py::test_the_panel_lock_is_not_held_across_a_raster",
       "settles": null
     },
     {
       "id": "B2",
       "module": "src/saitenka/render/banded.py",
-      "claim": "guard_main_render covers every raster primitive; the main path is structurally warm-only",
+      "claim": "The main-render guard detects all foreground raster work",
       "class": 9,
       "status": "argued",
-      "evidence": "raises in _render_band, _scaled_band and _raster_scaled_band; tests/test_render_cache.py::test_the_raster_oracle_can_fire is the control",
-      "settles": "nothing asserts a NEW raster primitive consults the guard — an enumeration test over the raster leaves"
+      "evidence": "A cold non-body row can escape the guard. See #599.",
+      "settles": "Trace actual calls on the caller and workers with cold and warm controls."
     },
     {
       "id": "B3",
       "module": "src/saitenka/render/banded.py",
-      "claim": "_on_render_loop is correct for the free-threaded thread pool AND the GIL build's ProcessPoolExecutor",
+      "claim": "The render-loop guard covers both thread and process executors",
       "class": 3,
       "status": "argued",
-      "evidence": "predicate is correct; the pool half guards nothing — the pool submits render_body_band, which never consults it, and _GUARD_MAIN_RENDER is a parent-process global a spawned child re-imports as False",
-      "settles": "assert _on_render_loop() is False inside a real pool subprocess, or delete the subprocess clause"
+      "evidence": "The process worker can render a body band without consulting the parent guard. See #599.",
+      "settles": "Show the observer catches a planted draw inside each executor before testing the caller."
     },
     {
       "id": "B4",
       "module": "src/saitenka/render/banded.py",
-      "claim": "viewport_warm and missed_last_assemble answer the same question",
+      "claim": "At stable readiness, 1x viewport_warm predicts the following frame for the same scroll and visible height",
       "class": 6,
       "status": "tested",
-      "evidence": "was falsified (two enumeration rules); fixed in a2b8f1c4, tests/test_warm_compose.py::test_the_warmth_predicate_agrees_with_the_frame_it_gates with a demonstrated negative control",
+      "evidence": "tests/test_warm_compose.py::test_the_warmth_predicate_agrees_with_the_frame_it_gates",
       "settles": null
     },
     {
       "id": "B5",
       "module": "src/saitenka/render/banded.py",
-      "claim": "viewport_bgra(warm_only=True) never rasters, on either branch",
+      "claim": "Cold nested scrolling moves the view with zero change in the panel’s synchronous 1× counter in this case",
       "class": 5,
       "status": "tested",
       "evidence": "tests/test_render_cache.py::test_a_cold_nested_scroll_still_rasters_nothing_on_the_interactive_thread",
@@ -72,250 +104,243 @@
     {
       "id": "B6",
       "module": "src/saitenka/render/banded.py",
-      "claim": "last_frame_rasters counts bands rasterised synchronously in the most recent call",
+      "claim": "last_frame_rasters counts synchronous draws in the latest call",
       "class": 7,
       "status": "argued",
-      "evidence": "true, but only because the n0->delta window sits inside one RLock hold; _warm_row (a worker) bumps the same counter, and the stated reason at banded.py:331 is false",
-      "settles": "return the frame's numbers from the compose call instead of reading a panel-wide field, or name the counter for what it counts"
+      "evidence": "The counter stayed at one across calls with one, three and zero draws at 1×, 1.5× and 1.5×. See #599.",
+      "settles": "Compare consecutive calls against independent renderer traces including native returns."
     },
     {
       "id": "B7",
       "module": "tests/test_render_cache.py",
-      "claim": "assert_no_interactive_raster counts rasters synchronously ON THE CALLING THREAD",
+      "claim": "assert_no_interactive_raster isolates the calling thread",
       "class": 1,
       "status": "argued",
-      "evidence": "single-thread-correct only — the counter is panel-wide; the oracle proves nobody rastered, not that this thread did not",
-      "settles": "same fix as B6"
+      "evidence": "A worker draw changed the observed counter. A cold non-body draw escaped it. See #599.",
+      "settles": "Separate worker and caller by thread identity with a warmed control."
     },
     {
       "id": "B8",
       "module": "src/saitenka/render/banded.py",
-      "claim": "a duplicate raster from two threads racing one band is benign — last store wins",
+      "claim": "Concurrent misses for one band preserve the serial result",
       "class": 8,
       "status": "argued",
-      "evidence": "survives on pixels (CachedBlock frozen, _store/_add_geom dedup under the lock); falsified on meters — each duplicate bumps _sync_rasters, block_cache_misses and block_rendered_px",
-      "settles": "a concurrency test racing two warm_viewport calls on one panel; the lane is capacity=1, so it may never occur in production"
+      "evidence": "Two simultaneous warm_viewport calls drew twice and retained one band with matching pixels. Cost under contention is unknown.",
+      "settles": "Check a production overlap with geometry and cache pressure. Distinguish duplicate work from wrong output."
     },
     {
       "id": "B9",
       "module": "src/saitenka/render/banded.py",
-      "claim": "a concurrent measure of one row costs a duplicate layout, never a wrong offset",
-      "class": null,
+      "claim": "Concurrent row measurement preserves subsequent row offsets",
+      "class": 6,
       "status": "argued",
-      "evidence": "survives — window.py:139 set_height is a pure assignment + memo drop, and warm_measure_to re-checks known(i) under the lock",
-      "settles": "assert set_height idempotence in render/window.py's own tests, then cite it here"
+      "evidence": "Two simultaneous layouts matched the serial crop across the next row boundary in one schedule.",
+      "settles": "Preserve a controlled row-boundary comparison if production allows concurrent layout on the same panel."
     },
     {
       "id": "B10",
       "module": "src/saitenka/render/banded.py",
-      "claim": "below _assemble_warm_bgra's snapshot everything is immutable — pixels and BGRA memos are replaced, never written through",
+      "claim": "A pinned viewport snapshot survives eviction and replacement",
       "class": 8,
       "status": "argued",
-      "evidence": "survives an attack: to_bgra_array ends in np.ascontiguousarray so memos never alias, and the one in-place mutator receives a fresh array or a .copy()",
-      "settles": "an ast-grep rule forbidding in-place writes into self._bgra / self._scaled_bgra values"
+      "evidence": "Held frames stayed stable after eviction in isolated 1×, 1.5× and 2× trials. Overlapping publication remains open.",
+      "settles": "Check a pinned snapshot against independent expected pixels during overlapping publication and first-view replacement."
     },
     {
       "id": "B11",
       "module": "src/saitenka/render/banded.py",
-      "claim": "\"Call under self._lock\" (a precondition) is used distinctly from \"Under self._lock\" (acquires it)",
+      "claim": "Lock annotations distinguish caller preconditions from internal acquisition",
       "class": 7,
       "status": "argued",
-      "evidence": "no live precondition violation. Two annotations ARE misclassified: precompose says \"Under\" while acquiring, and _raster_scaled_band says \"lock-free half\" while acquiring the lock",
-      "settles": "one phrasing per meaning, then an ast-grep rule on the precondition form"
+      "evidence": "The wording around precompose does not reliably distinguish the two. No live violation established.",
+      "settles": "Check each documented precondition against its callers when editing locking."
     },
     {
       "id": "B12",
       "module": "src/saitenka/render/banded.py",
-      "claim": "a cold band rasters in ~9ms at real width (measured ~0.034ms/px), under the 16ms budget",
+      "claim": "A cold band fits the claimed 16 ms budget at production width",
       "class": 3,
       "status": "argued",
-      "evidence": "unsupported — no band timing in BENCHMARKS.md, and the cited vibe/ plan is git-ignored scratch that no longer exists. Same for the four newer docstring numbers",
-      "settles": "a dated BENCHMARKS.md entry with the harness invocation, or delete the numbers"
+      "evidence": "The historical estimate lacks a reproducible workload and tail distribution.",
+      "settles": "Measure band self-time and elapsed tails on a named workload or retire the estimate."
     },
     {
       "id": "B13",
       "module": "src/saitenka/render/banded.py",
-      "claim": "composite_window is byte-identical to cropping a one-shot compose_panel",
-      "class": null,
+      "claim": "For generated block layouts, composite_window matches the one-shot compose_panel crop",
+      "class": 6,
       "status": "tested",
-      "evidence": "tests/test_banded_composite.py",
+      "evidence": "tests/test_banded_composite.py::test_windowed_composite_is_pixel_identical_to_one_shot_crop",
       "settles": null
     },
     {
       "id": "B14",
       "module": "src/saitenka/render/banded.py",
-      "claim": "WindowedPanel is byte-identical to cropping a one-shot render_panel",
-      "class": null,
+      "claim": "For the exercised render profiles, the viewport matches the one-shot render_panel crop",
+      "class": 6,
       "status": "tested",
-      "evidence": "tests/test_windowed_panel.py",
+      "evidence": "tests/test_windowed_panel.py::test_viewport_is_pixel_identical_to_render_panel_crop",
       "settles": null
     },
     {
       "id": "B15",
       "module": "src/saitenka/render/banded.py",
-      "claim": "_assemble_bgra is byte-identical to to_bgra_array(_composite_bands(...))",
-      "class": null,
+      "claim": "At 1x and matching geometry, viewport_bgra matches conversion of the RGBA viewport",
+      "class": 6,
       "status": "tested",
-      "evidence": "the equivalence test in tests/test_banded_composite.py",
+      "evidence": "tests/test_windowed_panel.py::test_viewport_bgra_equals_to_bgra_array_of_viewport",
       "settles": null
     },
     {
       "id": "B16",
       "module": "src/saitenka/render/banded.py",
-      "claim": "_assemble_warm_1x — the main thread's only 1x compose — agrees with the rastering assembler",
+      "claim": "A warmed 1x snapshot matches the rastering viewport_bgra for the tested scroll positions",
       "class": 8,
       "status": "tested",
-      "evidence": "had no equivalence oracle at all; tests/test_warm_compose.py::test_the_warm_compose_matches_the_rastering_one_pixel_for_pixel, negative control demonstrated",
+      "evidence": "tests/test_warm_compose.py::test_the_warm_compose_matches_the_rastering_one_pixel_for_pixel",
       "settles": null
     },
     {
       "id": "B17",
       "module": "src/saitenka/render/banded.py",
-      "claim": "_row_band_spans must match _ensure_bands",
+      "claim": "A tall non-body row is stored and read as one band",
       "class": 1,
       "status": "tested",
-      "evidence": "falsified — four query sites used the raw tiler; fixed in a2b8f1c4, tests/test_warm_compose.py::test_a_tall_non_body_row_is_one_band_to_every_reader",
+      "evidence": "tests/test_warm_compose.py::test_a_tall_non_body_row_is_one_band_to_every_reader",
       "settles": null
     },
     {
       "id": "B18",
       "module": "src/saitenka/render/banded.py",
-      "claim": "deriving the pool dispatch from the executor in hand makes a mismatch structurally impossible",
-      "class": null,
-      "status": "tested",
-      "evidence": "tests/features/tooltip/test_windowed_prefetch.py::test_parallel_and_sequential_render_ahead_agree",
-      "settles": null
+      "claim": "Render-ahead dispatch matches the executor actually obtained",
+      "class": 6,
+      "status": "argued",
+      "evidence": "The parity test compares counts, prefix and head pixels. See the 2026-12-24 harness review.",
+      "settles": "Hold each executor fixed against a contrary runtime hint. Observe the submitted callable and detect dispatch based on the hint."
     },
     {
       "id": "B19",
       "module": "src/saitenka/render/banded.py",
-      "claim": "precompose is idempotent; a differing view_h/overscan recomputes",
-      "class": null,
-      "status": "tested",
-      "evidence": "tests/features/tooltip/test_windowed_prefetch.py",
-      "settles": null
+      "claim": "Repeated precompose calls reuse prepared work for equivalent geometry",
+      "class": 6,
+      "status": "argued",
+      "evidence": "Matching crops establish output equality. Reuse of head pixels does not establish that composition was skipped.",
+      "settles": "If a consumer relies on work avoidance, count compositions while varying height and overscan."
     },
     {
       "id": "B20",
       "module": "src/saitenka/render/banded.py",
-      "claim": "render_ahead warms one screen of overscan",
+      "claim": "Interactive render-ahead targets bands extending past the viewport plus a one-viewport margin",
       "class": 4,
       "status": "argued",
-      "evidence": "falsified as prose — it defaults to overscan=0 and the tooltip feature injects view_h. No production caller uses the default; only the prefetch tests do, so they exercise a threshold production never uses",
-      "settles": "default it here, or state that the caller owns it and fix the prefetch tests' overscan"
+      "evidence": "The wrapper supplies view height as an offset. The low-level default is zero. See #587.",
+      "settles": "Check which strips extend beyond each directional threshold. Compare newly prepared pixels before eviction with a zero-offset control."
     },
     {
       "id": "B21",
       "module": "src/saitenka/app/features/tooltip/tooltip_panel.py",
-      "claim": "apply_pending_crisp is a cheap warmth check per tick, never a re-blit-per-tick churn",
+      "claim": "Stable readiness polls do not repeatedly upload an unchanged frame",
       "class": 6,
-      "status": "tested",
-      "evidence": "falsified — the flag re-armed every tick from two independent causes; fixed in a2b8f1c4 with tests/test_warm_compose.py",
-      "settles": null
+      "status": "argued",
+      "evidence": "In three scale trials, twenty polls before and after the warm transition produced no extra uploads.",
+      "settles": "Repeat with a changed viewport and verify one fresh upload followed by stable polls."
     },
     {
       "id": "B22",
       "module": "src/saitenka/render/banded.py",
-      "claim": "eviction bounds retained pixels to O(viewport)",
+      "claim": "Retained pixels stay bounded over the tested long scroll at 1x",
       "class": 1,
       "status": "tested",
-      "evidence": "falsified — _evict was unreachable from the warm-only main thread; measured 0.51 to 3.29 MB over eight notches. Fixed in a2b8f1c4, tests/test_warm_compose.py::test_retained_pixels_stay_bounded_across_a_long_scroll",
+      "evidence": "tests/test_warm_compose.py::test_retained_pixels_stay_bounded_across_a_long_scroll",
       "settles": null
-    },
-    {
-      "id": "B23",
-      "module": "ARCHITECTURE.md",
-      "claim": "Stage 6 describes how the tooltip renders a viewport",
-      "class": 1,
-      "status": "argued",
-      "evidence": "documents the pre-warm-only engine — the main thread rastering misses and evicting. docs-consts stays green because the constants table is accurate; the narrative is not gated",
-      "settles": "rewrite Stage 6 against the warm-only main thread, or point it at the module and stop restating it"
     },
     {
       "id": "B24",
       "module": "src/saitenka/render/banded.py",
-      "claim": "skeleton_frame provides a non-blocking progressive paint",
-      "class": null,
+      "claim": "skeleton_frame supports progressive paint on a production path",
+      "class": 6,
       "status": "argued",
-      "evidence": "no production caller — definition and tests only",
-      "settles": "delete it, or wire it and say where"
+      "evidence": "Only tests exercised the method in the reviewed tree.",
+      "settles": "Identify a production or external caller before treating it as a runtime guarantee."
     },
     {
       "id": "J1",
       "module": "src/saitenka/runtime/jobs.py",
-      "claim": "NoSessionRuntime covers every runtime port a stand-in gets asked about",
+      "claim": "The stand-in refuses the runtime ports identified by the direct feature call-site scan",
       "class": 2,
       "status": "tested",
-      "evidence": "the docstring promised to grow and did not; tests/test_runtime_stand_in.py censuses the surface from the call sites, negative control demonstrated in 16e07012",
+      "evidence": "tests/test_runtime_stand_in.py::test_the_stand_in_refuses_every_runtime_port_a_feature_calls",
       "settles": null
     },
     {
       "id": "P1",
       "module": "src/saitenka/app/features/profiles/profile_controller.py",
-      "claim": "ProfileController is the sole writer of active profile, profile index, tokenizer, and dictionary-set facts",
+      "claim": "ProfileController owns active profile, index, tokenizer and dictionary-set mutations",
       "class": 1,
       "status": "argued",
-      "evidence": "the current source census finds those writes only in ProfileController; tests/features/profiles/test_profile_switcher.py covers atomic preflight, track selection, cache generation, and late dependency behavior",
-      "settles": "a structural writer-census gate with a negative control over assignments and mutator exposure"
+      "evidence": "Direct assignment inspection does not exclude mutation through aliases.",
+      "settles": "Reopen on a foreign writer or an off-owner dependency installation. Check the caller and mutation together before adding a structural gate."
     },
     {
       "id": "P2",
       "module": "src/saitenka/app/session/controller.py",
-      "claim": "SessionController carries no feature policy, does not escape SessionGraph, and is never passed to feature owners",
+      "claim": "Feature callbacks receive only the capabilities they need",
       "class": 2,
-      "status": "gated",
-      "evidence": "tests/session/test_session_controller_host_contract.py plus its alias and aggregate-escape planted controls (poe all)",
-      "settles": null
+      "status": "argued",
+      "evidence": "The host contract checks particular escape shapes. It cannot prove minimal authority for each callback.",
+      "settles": "Reopen on a callback reaching unrelated session authority. Check new handoffs by identity including aggregate captures."
     },
     {
       "id": "P3",
-      "module": "src/saitenka/app/features/mining/mining_controller.py",
-      "claim": "Selected profile identity qualifies the desired mining spec, prepared target, and mined index, so late dependency work cannot overwrite the selected profile",
+      "module": "src/saitenka/app/features/profiles/dependencies.py",
+      "claim": "A late launch dictionary bundle is refused after switching profiles, including a return to the same name",
       "class": 1,
-      "status": "gated",
-      "evidence": "poe mining-ownership (in all) plus tests/features/profiles/test_profile_switcher.py::test_profile_environment_refuses_out_of_order_dependency_publication and tests/features/mining/test_mining_controller.py",
+      "status": "tested",
+      "evidence": "tests/features/profiles/test_profile_switcher.py::test_late_dependency_result_cannot_overwrite_selected_profile",
       "settles": null
     },
     {
       "id": "M1",
       "module": "src/saitenka/app/features/mining/mining_controller.py",
-      "claim": "MiningController is the sole writer and construction boundary for the mining index, transaction, store, and scratch lifecycle",
+      "claim": "The mining ownership checker rejects the covered foreign constructor and state-write shapes",
       "class": 1,
       "status": "gated",
-      "evidence": "poe mining-ownership (in all); planted negative controls in tool_tests/test_mining_ownership_check.py",
-      "settles": null
+      "evidence": "tools/mining_ownership_check.py",
+      "settles": null,
+      "gate": "mining-ownership"
     },
     {
       "id": "P4",
       "module": "src/saitenka/app/features/profiles/profile_controller.py",
-      "claim": "Every production profile transaction is applied on the session owner thread",
+      "claim": "The tested IPC profile cycle waits for a session turn before dictionary preflight and environment selection",
       "class": 2,
-      "status": "argued",
-      "evidence": "the normal command path reaches ProfileController through the owner-thread command performer, but no test records the thread for every state write and transaction callback",
-      "settles": "publish PROFILE_CYCLE_MSG from another thread, record every profile write and callback, and demonstrate an off-owner negative control"
+      "status": "tested",
+      "evidence": "tests/session/test_session_commands.py::test_profile_cycle_from_ipc_waits_for_the_session_thread",
+      "settles": null
     },
     {
       "id": "T1",
       "module": "src/saitenka/app/features/tooltip/tooltip_controller.py",
-      "claim": "TooltipController and its delegated presentation helpers are the only writers of mutable tooltip state and volatile-work state",
+      "claim": "The tooltip ownership checker rejects the covered foreign writes and constructors",
       "class": 1,
       "status": "gated",
-      "evidence": "poe tooltip-ownership (in all), tools/tooltip_ownership_check.py, and planted controls in tool_tests/test_tooltip_ownership_check.py",
-      "settles": null
+      "evidence": "tools/tooltip_ownership_check.py",
+      "settles": null,
+      "gate": "tooltip-ownership"
     },
     {
       "id": "R1",
       "module": "src/saitenka/app/session/lifecycle.py",
-      "claim": "SessionLifecycle.close isolates every registered participant, records each failure, and continues through later teardown steps",
+      "claim": "A failing registered close action is recorded and later retirement actions still run",
       "class": 1,
       "status": "tested",
-      "evidence": "tests/session/test_close_ledger.py::test_a_wedged_interaction_participant_does_not_strand_transport and test_a_late_failure_does_not_skip_artifact_or_runtime_retirement",
+      "evidence": "tests/session/test_close_ledger.py::test_a_failing_close_participant_does_not_strand_later_retirement",
       "settles": null
     },
     {
       "id": "R2",
       "module": "src/saitenka/app/session/controller.py",
-      "claim": "A cue-retirement participant failure reaches the live session boundary and ends the current session turn",
+      "claim": "Failure of reactor cue retirement ends the session turn in the simulated connection-loss case",
       "class": 2,
       "status": "tested",
       "evidence": "tests/session/test_session_connection.py::test_a_failed_cue_retirement_ends_the_session_turn",
@@ -324,38 +349,570 @@
     {
       "id": "S1",
       "module": "src/saitenka/app/session/controller.py",
-      "claim": "The typed adapter and capability forwarding seams add no material latency to the interactive owner-thread path",
+      "claim": "Session forwarding adds negligible owner-thread cost",
       "class": 3,
       "status": "argued",
-      "evidence": "no performance claim was admitted by the review: the structural censuses do not measure runtime cost, and no live mpv profile compared the pre- and post-pilot paths",
-      "settles": "dated live Perfetto or py-spy traces for cue settlement, hover, profile cycling, and scroll, isolating owner-thread self-time and queue transitions against BENCHMARKS.md"
+      "evidence": "Pump self-time alone excludes work performed by delegated calls.",
+      "settles": "Compare matched runs with only the forwarding path varied. Isolate owner CPU, queue delay and IPC before attributing latency."
     },
     {
       "id": "MT1",
       "module": "src/saitenka/app/session/playback_observation.py",
-      "claim": "Remaining synchronous playback reads, paused repaint, track preparation and preview process cleanup meet interactive latency budgets in representative viewing",
+      "claim": "Playback and interactive work stay within a representative latency budget",
       "class": 3,
       "status": "argued",
-      "evidence": "Historical commit a78d4b5d; not revalidated on current main. 2026-10-11 scoped main-thread review establishes conditional owner-thread waits but does not measure live latency",
-      "settles": "dated live owner-thread profile for indexed word mine, click, paused lifecycle redraw, cold track change and stubborn preview-audio dismissal; separate IPC, subprocess waits and CPU self-time"
+      "evidence": "PR #610 measured application timings. A replay missed a hover on the base revision. Successful samples alone cannot establish presentation latency.",
+      "settles": "Define the input budget and measure representative playback under mixed workloads, including failed indexing, external player cleanup on Windows and real capture workloads."
     },
     {
       "id": "MT2",
       "module": "src/saitenka/app/features/tooltip/prefetch.py",
-      "claim": "Raw tooltip speculative tokenization can be replaced with shared annotation results without changing word or score semantics",
-      "class": null,
-      "status": "argued",
-      "evidence": "Historical commit a78d4b5d; not revalidated on current main. 2026-10-11 review found duplicate inline future-cue tokenization and scoring; dictionary-aware and overlapping-event annotation can differ",
-      "settles": "differential cases for dictionary compounds, co-timed events, inflection and profile/dependency replacement before consolidating preparation"
+      "claim": "Future tooltip heads use attested compounds, hover inflections and per-event N+1 scoring while dictionary warming retains split tokens",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/tooltip/test_prefetch_lookahead.py::test_head_lookahead_respects_compounds_and_event_scoring",
+      "settles": null
     },
     {
       "id": "MT3",
       "module": "src/saitenka/runtime/jobs.py",
-      "claim": "Bounded worker-lane close implies bounded CLI process exit with noncooperative worker dependencies",
-      "class": null,
+      "claim": "A pooled render can keep the process alive after lane shutdown",
+      "class": 6,
       "status": "argued",
-      "evidence": "Historical commit a78d4b5d; not revalidated on current main. 2026-10-11 review inspected the lane deadline but did not exercise executor interpreter exit with a blocked worker",
-      "settles": "controlled blocked worker and child-process shutdown at the actual CLI process boundary on GIL and free-threaded builds"
+      "evidence": "A held render outlived lane close in an isolated probe. Full command shutdown remains open. See #597.",
+      "settles": "If CLI exit needs a hard deadline, exercise the full command with a held dependency and verify termination and cleanup in a subprocess."
+    },
+    {
+      "id": "MT4",
+      "module": "src/saitenka/app/features/profiles/profile_integration.py",
+      "claim": "Profile cycling with translation visible selects from observed tracks including an empty list without querying track-list again",
+      "status": "tested",
+      "evidence": "tests/features/profiles/test_profile_switcher.py::test_profile_cycle_uses_observed_tracks_without_round_trip",
+      "settles": null,
+      "class": 3
+    },
+    {
+      "id": "MT5",
+      "module": "src/saitenka/app/subtitle_modes.py",
+      "claim": "Manual track changes install the selected index without rereading track-list, path, sid or sub-text across either observation order and a new track entry",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/test_track_preparation.py::test_manual_track_switch_prepares_the_observed_sid_in_either_order",
+      "settles": null
+    },
+    {
+      "id": "MT6",
+      "module": "src/saitenka/app/interaction/mouse_capture.py",
+      "claim": "Interactive mouse release can remain outstanding while detach sends a final disable",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/session/test_session_controller.py::test_close_releases_mouse_when_interactive_disable_is_still_pending",
+      "settles": null
+    },
+    {
+      "id": "MT7",
+      "module": "src/saitenka/app/features/tooltip/tooltip_controller.py",
+      "claim": "A preview close click uses the routed pointer even when a later mpv sample would miss",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/session/test_session_controller.py::test_preview_close_button_dismisses",
+      "settles": null
+    },
+    {
+      "id": "MT8",
+      "module": "src/saitenka/app/media.py",
+      "claim": "A POSIX audio preview launches in its own session and process group and stops on request",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/preview/test_preview_audio.py::test_preview_player_owns_its_process_group",
+      "settles": null
+    },
+    {
+      "id": "MT9",
+      "module": "src/saitenka/app/features/mining/miner.py",
+      "claim": "When cue timing and position are unavailable, the word survives with a warning and no fabricated timestamp or seek target, including after a file change",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/mining/test_mining.py::test_incomplete_cue_keeps_the_word_without_inventing_a_scene",
+      "settles": null
+    },
+    {
+      "id": "MT10",
+      "module": "src/saitenka/app/features/mining/merge_encounter.py",
+      "claim": "Manual merge retains the admitted scene and falls back to delay-adjusted cue time for a missing playhead",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/mining/test_mining.py::test_manual_merge_uses_admitted_scene_and_preserves_retained_cards",
+      "settles": null
+    },
+    {
+      "id": "MT11",
+      "module": "src/saitenka/app/session/sidebar_coordination.py",
+      "claim": "An untimed Mine row cannot seek to or highlight the first cue",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/sidebar/test_sidebar.py::test_untimed_mine_row_does_not_seek_to_the_first_cue",
+      "settles": null
+    },
+    {
+      "id": "MT12",
+      "module": "src/saitenka/app/session/playback_observation.py",
+      "claim": "A new external subtitle index installs whether the track list precedes or follows the new media path",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/test_track_preparation.py::test_source_change_indexes_only_the_new_files_track",
+      "settles": null
+    },
+    {
+      "id": "MT13",
+      "module": "src/saitenka/runtime/playback.py",
+      "claim": "A delayed track snapshot cannot replace a newer path, empty list or unavailable observation",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/test_track_preparation.py::test_source_track_reply_cannot_overwrite_a_newer_observation",
+      "settles": null
+    },
+    {
+      "id": "MT14",
+      "module": "src/saitenka/app/features/analysis/analysis_controller.py",
+      "claim": "Installing a track supports a lookup-only vocabulary without enumerating its entries",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/analysis/test_analysis_controller.py::test_track_admission_does_not_enumerate_vocabulary",
+      "settles": null
+    },
+    {
+      "id": "MT15",
+      "module": "src/saitenka/app/features/analysis/analysis_controller.py",
+      "claim": "After a vocabulary change an earlier completion cannot replace the analysis on reopening",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/analysis/test_analysis_controller.py::test_late_analysis_cannot_repopulate_the_cache_after_vocabulary_change",
+      "settles": null
+    },
+    {
+      "id": "MT16",
+      "module": "src/saitenka/app/features/annotation/annotation_controller.py",
+      "claim": "Duplicate cues yield during async episode warming and subsequent settling still warms the final distinct cue",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/annotation/test_annotation_controller.py::test_duplicate_episode_cues_yield_before_warming_the_tail",
+      "settles": null
+    },
+    {
+      "id": "MT17",
+      "module": "src/saitenka/app/features/mining/mined_set.py",
+      "claim": "Recording an already mined expression preserves the generation and reuses the same immutable membership snapshot",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/mining/test_mined_set.py::test_re_mining_a_word_already_in_the_deck_leaves_every_cached_panel_valid",
+      "settles": null
+    },
+    {
+      "id": "MT18",
+      "module": "src/saitenka/app/session_stats.py",
+      "claim": "Indexed session history counts split text and timing once in either order and distinguishes the next identical line",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/session/test_session_controller.py::test_split_indexed_cue_counts_once_but_later_identical_cue_counts_again",
+      "settles": null
+    },
+    {
+      "id": "H1",
+      "module": "tools/affected.py",
+      "claim": "An extracted Python source change under a sibling package's src directory requests the full overlay tier",
+      "class": 9,
+      "status": "tested",
+      "evidence": "tests/test_affected.py::test_extracted_source_changes_require_the_full_overlay_suite",
+      "settles": null
+    },
+    {
+      "id": "D1",
+      "module": "saitenka-dict/src/saitenka_dict/sqlite_store.py",
+      "claim": "An open reader returns the new gloss after replacing a title with a different term",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/test_dictionary.py::test_open_dictionary_reloads_same_title_after_reimport",
+      "settles": null
+    },
+    {
+      "id": "H2",
+      "module": "tools/affected.py",
+      "claim": "Affected selection shortens time to useful feedback",
+      "class": 6,
+      "status": "argued",
+      "evidence": "The historical selection replay measured reach, not discovery or elapsed time. See the 2026-12-24 harness review.",
+      "settles": "Measure matched leaf and package edits, including selection cost, missed faults and human interventions."
+    },
+    {
+      "id": "P5",
+      "module": "src/saitenka/app/features/mining/mining_controller.py",
+      "claim": "A same-name, same-deck round trip rejects the old mining target and seed without losing current entries",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/mining/test_mining_controller.py::test_same_deck_profile_round_trip_rejects_old_target_and_seed",
+      "settles": null
+    },
+    {
+      "id": "P6",
+      "module": "src/saitenka/app/features/profiles/profile_controller.py",
+      "claim": "Player rejection of a primary track change warns and keeps paused lookup usable under the committed profile",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/profiles/test_profile_switcher.py::test_rejected_primary_switch_warns_and_preserves_lookup_on_the_paused_cue",
+      "settles": null
+    },
+    {
+      "id": "B25",
+      "module": "src/saitenka/app/features/tooltip/tooltip_panel.py",
+      "claim": "In the exercised cold scroll, worker completion changes the frame and a further readiness check does not repaint",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/tooltip/test_render_ahead_wiring.py::test_cold_scroll_worker_completion_fills_output_and_settles_repaint",
+      "settles": null
+    },
+    {
+      "id": "M2",
+      "module": "src/saitenka/app/features/mining/mining_controller.py",
+      "claim": "In the held-add scenario an acknowledgment after session close retains the original video and cue link",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/mining/test_mining.py::test_anki_add_acknowledged_after_close_keeps_its_original_link",
+      "settles": null
+    },
+    {
+      "id": "D2",
+      "module": "src/saitenka/app/features/tooltip/preparation.py",
+      "claim": "Replacement during preparation prevents seeding or storing a head under the old key",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/test_render_cache.py::test_replacement_during_preparation_retires_old_key",
+      "settles": null
+    },
+    {
+      "id": "D3",
+      "module": "src/saitenka/app/features/profiles/dependencies.py",
+      "claim": "The run and attach builders and live profile scoper apply explicit entry, page cache and mmap settings to term reads",
+      "class": 5,
+      "status": "tested",
+      "evidence": "tests/features/profiles/test_dependencies.py::test_selected_reader_uses_explicit_dictionary_cache",
+      "settles": null
+    },
+    {
+      "id": "G1",
+      "module": "src/saitenka/app/session/mpv_gateway.py",
+      "claim": "Missing optional snapshots clear their values while a failed pause read or failed registration blocks replay",
+      "class": 7,
+      "status": "tested",
+      "evidence": "tests/test_mpv_gateway.py::test_reconnect_clears_only_absent_optional_values",
+      "settles": null
+    },
+    {
+      "id": "G2",
+      "module": "src/saitenka/app/session/mpv_gateway.py",
+      "claim": "After reconnect the session uses the pause snapshot over earlier notifications and honors later changes",
+      "class": 7,
+      "status": "tested",
+      "evidence": "tests/test_mpv_gateway.py::test_reconnect_only_replays_pause_changes_after_its_snapshot",
+      "settles": null
+    },
+    {
+      "id": "H3",
+      "module": "tools/affected.py",
+      "claim": "Non-Python inputs under tests/ require the full default tier, including alongside a focused Python edit",
+      "status": "tested",
+      "evidence": "tests/test_affected.py::test_test_data_cannot_be_hidden_by_an_unrelated_edit",
+      "settles": null,
+      "class": 7
+    },
+    {
+      "id": "H4",
+      "module": "tools/library_layer_independence.py",
+      "claim": "The layer checker rejects absolute and package-relative saitenka.app imports even under TYPE_CHECKING in tracked library Python sources",
+      "class": 9,
+      "status": "gated",
+      "evidence": "tools/library_layer_independence.py",
+      "settles": null,
+      "gate": "layer-independence"
+    },
+    {
+      "id": "D4",
+      "module": "saitenka-dict/src/saitenka_dict/importer.py",
+      "claim": "A same-title replacement with no usable term rows cannot silently supersede working definitions",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/test_dictdb.py::test_unusable_replacement_retains_definitions",
+      "settles": null
+    },
+    {
+      "id": "M3",
+      "module": "src/saitenka/app/features/profiles/dependencies.py",
+      "claim": "Without an override, a disabled selected profile produces no mining client or config and a disabled spec, while the enabled neighbor selects deck B",
+      "class": 5,
+      "status": "tested",
+      "evidence": "tests/features/profiles/test_dependencies.py::test_attach_mining_respects_selected_profile",
+      "settles": null
+    },
+    {
+      "id": "U1",
+      "module": "src/saitenka/app/setup_wizard.py",
+      "claim": "Repeat setup honors the configured mpv executable before suggesting an install",
+      "class": 5,
+      "status": "tested",
+      "evidence": "tests/test_setup_wizard.py::test_setup_respects_configured_mpv",
+      "settles": null
+    },
+    {
+      "id": "U2",
+      "module": "src/saitenka/app/doctor.py",
+      "claim": "Doctor checks the ffmpeg selected by the media path",
+      "class": 1,
+      "status": "tested",
+      "evidence": "tests/test_doctor.py::test_ffmpeg_probes_media_executable",
+      "settles": null
+    },
+    {
+      "id": "V1",
+      "module": ".github/workflows/release.yml",
+      "claim": "The tested release workflow conditions require tag pushes for production publication",
+      "class": 5,
+      "status": "tested",
+      "evidence": "tests/test_addon_release_workflows.py::test_production_effects_require_a_push_of_the_package_tag",
+      "settles": null
+    },
+    {
+      "id": "V2",
+      "module": "tools/verify_release.py",
+      "claim": "The offline verifier accepts equivalent release candidates and rejects the tested mixed artifacts",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/test_addon_release_workflows.py::test_release_accepts_equivalent_rc_versions_but_rejects_mixed_artifacts",
+      "settles": null
+    },
+    {
+      "id": "U3",
+      "module": "src/saitenka/app/lifecycle.py",
+      "claim": "Uninstall with keep_dicts preserves the database when application directories overlap",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/session/test_lifecycle.py::test_keep_dicts_preserves_nested_route",
+      "settles": null
+    },
+    {
+      "id": "U4",
+      "module": "src/saitenka/app/lifecycle.py",
+      "claim": "Uninstall reports plugin backup refusal and returns failure with the script intact",
+      "class": 1,
+      "status": "tested",
+      "evidence": "tests/session/test_lifecycle.py::test_uninstall_reports_filesystem_failure",
+      "settles": null
+    },
+    {
+      "id": "W1",
+      "module": "docs/usage/features.md",
+      "claim": "Disabling hover auto-pause preserves remote playback in a Syncplay room",
+      "class": 5,
+      "status": "argued",
+      "evidence": "Local pause suppression cannot establish the second participant’s state. See #598.",
+      "settles": "Compare both settings with a second participant before promising room behavior."
+    },
+    {
+      "id": "U5",
+      "module": "src/saitenka/app/cli.py",
+      "claim": "A persisted confirmation default alone does not grant uninstall consent",
+      "class": 5,
+      "status": "tested",
+      "evidence": "tests/session/test_lifecycle.py::test_uninstall_requires_current_consent",
+      "settles": null
+    },
+    {
+      "id": "U6",
+      "module": "src/saitenka/app/cli.py",
+      "claim": "A malformed settings file leaves a usable recovery route",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/test_doctor.py::test_bad_toml_can_still_be_diagnosed",
+      "settles": null
+    },
+    {
+      "id": "U7",
+      "module": "src/saitenka/app/lifecycle.py",
+      "claim": "Reinstall prefers recorded full and linux-keyring extras over import detection for both sources",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/session/test_lifecycle.py::test_reinstall_prefers_recorded_request_to_imports",
+      "settles": null
+    },
+    {
+      "id": "U8",
+      "module": "src/saitenka/app/lifecycle.py",
+      "claim": "Uninstall preserves and reports unrelated config, SQLite, Lua and crash-log replacements in the tested shared roots",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/session/test_lifecycle.py::test_uninstall_preserves_foreign_replacements",
+      "settles": null
+    },
+    {
+      "id": "U9",
+      "module": "src/saitenka/app/doctor.py",
+      "claim": "Doctor reports a broken second launcher alongside a healthy copy",
+      "class": 1,
+      "status": "tested",
+      "evidence": "tests/test_doctor.py::test_plugin_broken_second_launcher",
+      "settles": null
+    },
+    {
+      "id": "U10",
+      "module": "src/saitenka/app/init_wizard.py",
+      "claim": "Jimaku rotation reports which credential subsequent lookups will use",
+      "class": 5,
+      "status": "tested",
+      "evidence": "tests/test_jimaku_key.py::test_recovered_keychain_cannot_silently_shadow_verified_key",
+      "settles": null
+    },
+    {
+      "id": "M4",
+      "module": "src/saitenka/app/profiles.py",
+      "claim": "Run and attach reject an unknown explicit profile before tokenizer warm-up",
+      "class": 5,
+      "status": "tested",
+      "evidence": "tests/test_cli_run_options.py::test_launch_rejects_unknown_profile",
+      "settles": null
+    },
+    {
+      "id": "V3",
+      "module": "saitenka-wordstate/src/saitenka_wordstate/known.py",
+      "claim": "Single-deck refresh with a fake client refetches only changed notes and a changed field list misses the cache",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/test_coloring.py::test_known_cache_is_cache_first_and_diff_refreshes_by_modtime",
+      "settles": null
+    },
+    {
+      "id": "D5",
+      "module": "src/saitenka/app/features/profiles/dependencies.py",
+      "claim": "Returning to default selects its base dictionary unless explicitly overridden",
+      "class": 5,
+      "status": "tested",
+      "evidence": "tests/features/profiles/test_dependencies.py::test_return_to_default_uses_effective_dictionary",
+      "settles": null
+    },
+    {
+      "id": "D6",
+      "module": "src/saitenka/app/features/mining/miner.py",
+      "claim": "Direct token mining keeps the original frequency rank and pitch when both change during media capture",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/mining/test_mining.py::test_mining_keeps_selected_rank_and_pitch_across_capture",
+      "settles": null
+    },
+    {
+      "id": "M5",
+      "module": "src/saitenka/app/features/mining/miner.py",
+      "claim": "After bulk failure feedback distinguishes confirmed notes from uncertain writes",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/mining/test_mining.py::test_bulk_mine_persists_commits_before_a_later_add_fails",
+      "settles": null
+    },
+    {
+      "id": "B26",
+      "module": "src/saitenka/render/banded.py",
+      "claim": "Prepared render-ahead strips match the reference crop",
+      "class": 6,
+      "status": "argued",
+      "evidence": "The head comparison survived recoloring newly prepared blocks. See #587.",
+      "settles": "Compare warm-only strips before eviction and demonstrate rejection of the planted color."
+    },
+    {
+      "id": "H5",
+      "module": "tools/affected.py",
+      "claim": "The affected selector includes the bundled wordlist consumer",
+      "class": 9,
+      "status": "argued",
+      "evidence": "Changing only jlpt.zip selected no tests. The resource test rejected an empty replacement. See #591.",
+      "settles": "Select the resource test or full tier on asset-only and mixed changes. Preserve docs-only exclusion."
+    },
+    {
+      "id": "D7",
+      "module": "src/saitenka/app/features/profiles/dependencies.py",
+      "claim": "A live frequency replacement reaches both lookup and subtitle scoring",
+      "class": 6,
+      "status": "argued",
+      "evidence": "The card read rank 9000 while a new line verdict still used 100. See #611.",
+      "settles": "Compare the next scored cue and card with a freshly loaded profile after replacement."
+    },
+    {
+      "id": "D8",
+      "module": "saitenka-dict/src/saitenka_dict/sqlite_store.py",
+      "claim": "Decoded entries remain bounded by active dictionaries across replacements",
+      "class": 6,
+      "status": "argued",
+      "evidence": "One title with a two-entry limit retained twelve entries across six versions. See #611.",
+      "settles": "After old readers finish, compare retained counts with a fresh control and an unchanged second dictionary."
+    },
+    {
+      "id": "K1",
+      "module": "saitenka-wordstate/src/saitenka_wordstate/known.py",
+      "claim": "A known-word cache hit contains only forms from the requested field mapping",
+      "class": 6,
+      "status": "argued",
+      "evidence": "Interrupted refresh and overlapping reads can mix mappings (#614). A second writer replacing both decks during the first writer’s unchanged-note check on deck B left the old signature over the new words.",
+      "settles": "Require a coherent hit or miss after interruption, a commit between reads and overlapping writers. Verify recovery with unchanged note timestamps."
+    },
+    {
+      "id": "U11",
+      "module": "src/saitenka/app/doctor.py",
+      "claim": "A healthy plugin check implies its POSIX launcher is executable",
+      "class": 6,
+      "status": "argued",
+      "evidence": "A 0644 launcher passed doctor but execution failed. See #612.",
+      "settles": "Change only execute permission on the installed target and verify the diagnostic changes."
+    },
+    {
+      "id": "U12",
+      "module": "src/saitenka/app/lifecycle.py",
+      "claim": "Uninstall reports retained objects at configured roots",
+      "class": 6,
+      "status": "argued",
+      "evidence": "A file or dangling link in place of a data directory survived silently. See #613.",
+      "settles": "Verify each retained path is reported while a genuinely absent path stays quiet."
+    },
+    {
+      "id": "T2",
+      "module": "src/saitenka/app/features/tooltip/preparation.py",
+      "claim": "Starting or reprioritizing speculative preparation preserves the active hover being composed",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/tooltip/test_hover_metadata.py::test_prefetch_does_not_cancel_the_hover_being_composed",
+      "settles": null
+    },
+    {
+      "id": "T3",
+      "module": "src/saitenka/app/features/tooltip/prefetch.py",
+      "claim": "Engaged prefetch prepares the phrase head and an independent standalone head under their respective keys",
+      "class": 6,
+      "status": "tested",
+      "evidence": "tests/features/tooltip/test_prefetch_lookahead.py::test_prefetch_prepares_the_phrase_and_standalone_heads",
+      "settles": null
+    },
+    {
+      "id": "P7",
+      "module": "src/saitenka/app/features/profiles/profile_session.py",
+      "claim": "A failed optional dependency load preserves the selected profile’s validated dictionary",
+      "class": 6,
+      "status": "argued",
+      "evidence": "A boolean FSRS collection path cleared the French lookup after preflight. See the 2026-12-24 cycle review.",
+      "settles": "Repeat a profile switch with malformed, missing and unreadable snapshots. Verify the selected gloss and mining target after the worker finishes."
+    },
+    {
+      "id": "MT19",
+      "module": "src/saitenka/app/features/tooltip/prefetch.py",
+      "claim": "Shared annotation could replace raw tooltip lookahead without changing prepared results",
+      "class": 6,
+      "status": "argued",
+      "evidence": "MT2 covers specific lookahead inputs. It does not compare the two paths.",
+      "settles": "Before merging the paths compare compounds, co-timed cues, inflections and replacement in flight."
     }
   ]
 }
