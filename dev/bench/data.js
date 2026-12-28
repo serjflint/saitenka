@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798470797955,
+  "lastUpdate": 1798470856670,
   "repoUrl": "https://github.com/serjflint/saitenka",
   "entries": {
     "Saitenka render (synth)": [
@@ -23575,6 +23575,52 @@ window.BENCHMARK_DATA = {
             "name": "live: four-scroll interaction latency",
             "value": 30.409851,
             "range": "3 replicas; min 25.8707; max 40.6026; MAD 4.53919",
+            "unit": "ms"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Sergei Iakhnitskii",
+            "username": "serjflint",
+            "email": "serjflint@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "02d3dbe02ed551debaf189bd866f5a5173c9fe68",
+          "message": "Merge pull request #615 from serjflint/docs/review-evidence-20261224\n\ndocs: reconcile architecture claims and review profile and test boundaries",
+          "timestamp": "2026-12-24T08:17:58Z",
+          "url": "https://github.com/serjflint/saitenka/commit/02d3dbe02ed551debaf189bd866f5a5173c9fe68"
+        },
+        "date": 1798470855163,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "live jank: total dropped frames",
+            "value": 0,
+            "range": "3 replicas; min 0; max 0; MAD 0; worst 0",
+            "unit": "frames"
+          },
+          {
+            "name": "live jank: total delayed frames",
+            "value": 0,
+            "range": "3 replicas; min 0; max 0; MAD 0; worst 0",
+            "unit": "frames"
+          },
+          {
+            "name": "live: hover interaction latency",
+            "value": 268.349381,
+            "range": "3 replicas; min 189.4; max 317.756; MAD 49.4061",
+            "unit": "ms"
+          },
+          {
+            "name": "live: four-scroll interaction latency",
+            "value": 26.284389,
+            "range": "3 replicas; min 22.2753; max 26.884; MAD 0.599577",
             "unit": "ms"
           }
         ]
