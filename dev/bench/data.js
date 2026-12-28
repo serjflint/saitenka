@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798100552445,
+  "lastUpdate": 1798470797955,
   "repoUrl": "https://github.com/serjflint/saitenka",
   "entries": {
     "Saitenka render (synth)": [
@@ -25245,6 +25245,46 @@ window.BENCHMARK_DATA = {
             "name": "lifecycle: RSS growth",
             "value": 4.345856,
             "range": "3 replicas; min 4.34176; max 4.72678; MAD 0.004096",
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Sergei Iakhnitskii",
+            "username": "serjflint",
+            "email": "serjflint@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "02d3dbe02ed551debaf189bd866f5a5173c9fe68",
+          "message": "Merge pull request #615 from serjflint/docs/review-evidence-20261224\n\ndocs: reconcile architecture claims and review profile and test boundaries",
+          "timestamp": "2026-12-24T08:17:58Z",
+          "url": "https://github.com/serjflint/saitenka/commit/02d3dbe02ed551debaf189bd866f5a5173c9fe68"
+        },
+        "date": 1798470796921,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "lifecycle: frame p99",
+            "value": 19.672258,
+            "range": "3 replicas; min 15.906; max 21.3029; MAD 1.63068; worst 21.3029",
+            "unit": "ms"
+          },
+          {
+            "name": "lifecycle: worst frame",
+            "value": 21.009272,
+            "range": "3 replicas; min 16.2681; max 30.5371; MAD 4.74113; worst 30.5371",
+            "unit": "ms"
+          },
+          {
+            "name": "lifecycle: RSS growth",
+            "value": 4.34176,
+            "range": "3 replicas; min 4.15334; max 4.34586; MAD 0.004096",
             "unit": "MB"
           }
         ]
